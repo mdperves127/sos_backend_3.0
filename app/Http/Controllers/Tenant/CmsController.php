@@ -292,7 +292,14 @@ class CmsController extends Controller
             'header',
             'footer',
         ]));
+
+        if ( $request->has( 'is_demo_active' ) ) {
+            $data->is_demo_active = $request->boolean( 'is_demo_active' );
+        }
+
         $data->save();
+
+        PublicApiCache::bump();
 
         return response()->json([
             'status' => true,
