@@ -14,6 +14,7 @@ use App\Models\Tenant;
 use App\Services\AamarPayService;
 use App\Services\EpsPaymentService;
 use App\Helper\RedirectHelper;
+use App\Service\Vendor\ProductVariantService;
 use App\Services\CrossTenantQueryService;
 use App\Services\DropshipperAccessService;
 use App\Services\ProductCheckoutService;
@@ -57,26 +58,34 @@ class OrderController extends Controller {
         }
 
         $datas = collect( request( 'datas' ) );
+        $productModel = Product::on( $merchantConnection )->find( $cart->product_id );
+        $presentedVariants = $productModel
+            ? ProductVariantService::presentForCatalog( $productModel )
+            : ['has_variants' => false, 'variants' => []];
+        $hasVariants = ! empty( $presentedVariants['has_variants'] );
+        $variantStockById = collect( $presentedVariants['variants'] ?? [] )->keyBy( function ( $variant ) {
+            $variant = (array) $variant;
+
+            return (int) ( $variant['variant_id'] ?? $variant['id'] ?? 0 );
+        } );
+
+        $totalqty = 0;
 
         if ( $cart->purchase_type == 'bulk' ) {
             $firstaddress = $datas->first();
-            $variants     = collect( $firstaddress )['variants'];
-            $totalqty     = collect( $variants )->sum( 'qty' );
+            $variants     = collect( $firstaddress )['variants'] ?? [];
+            $totalqty     = (int) collect( $variants )->sum( 'qty' );
 
-            if ( $product->is_connect_bulk_single == 1 ) {
-                if ( $product->qty < $totalqty ) {
-                    return responsejson( 'Product quantity not available!', 'fail' );
-                }
+            if ( $product->is_connect_bulk_single == 1 && ! $hasVariants && (int) $product->qty < $totalqty ) {
+                return responsejson( 'Product quantity not available!', 'fail' );
             }
         }
 
         if ( $cart->purchase_type == 'single' ) { //single
-
             $varients = $datas->pluck( 'variants' );
+            $totalqty = (int) collect( $varients )->collapse()->sum( 'qty' );
 
-            $totalqty = collect( $varients )->collapse()->sum( 'qty' );
-
-            if ( $product->qty < $totalqty ) {
+            if ( ! $hasVariants && (int) $product->qty < $totalqty ) {
                 return responsejson( 'Product quantity not available!', 'fail' );
             }
         }
@@ -87,21 +96,36 @@ class OrderController extends Controller {
 
         $uservarients = collect( request()->datas )->pluck( 'variants' )->collapse();
 
-        if ( $product->variants != '' ) {
-            if ( ( $cart->purchase_type != 'bulk' ) && ( $product->is_connect_bulk_single != 1 ) ) {
-                foreach ( $uservarients as $vr ) {
-                    $variantQty = (int) ( $vr['qty'] ?? $vr['quantity'] ?? 0 );
-                    if ( $variantQty < 1 ) {
-                        return responsejson( 'Product quantity is required for each variant.', 'fail' );
-                    }
+        if ( $hasVariants && ( $cart->purchase_type != 'bulk' ) && ( (int) ( $product->is_connect_bulk_single ?? 0 ) != 1 ) ) {
+            $requestedByVariant = [];
 
-                    $data = collect( $product?->productVariant?->variants )->where( 'id', $vr['variant_id'] )->where( 'qty', '>=', $variantQty )->first();
-                    if ( !$data ) {
-                        return responsejson( 'Something is wrong. Delete the cart', 'fail' );
-                    }
+            foreach ( $uservarients as $vr ) {
+                $vr = (array) $vr;
+                $variantQty = (int) ( $vr['qty'] ?? $vr['quantity'] ?? 0 );
+                if ( $variantQty < 1 ) {
+                    return responsejson( 'Product quantity is required for each variant.', 'fail' );
                 }
+
+                $variantId = (int) ( $vr['variant_id'] ?? 0 );
+                if ( $variantId <= 0 ) {
+                    return responsejson( 'Invalid variant selected. Please delete the cart and add again.', 'fail' );
+                }
+
+                $requestedByVariant[$variantId] = ( $requestedByVariant[$variantId] ?? 0 ) + $variantQty;
             }
 
+            foreach ( $requestedByVariant as $variantId => $requestedQty ) {
+                $stock = (array) ( $variantStockById->get( $variantId ) ?? [] );
+                if ( $stock === [] ) {
+                    return responsejson( 'Selected variant is no longer available. Please delete the cart and add again.', 'fail' );
+                }
+
+                if ( (int) ( $stock['qty'] ?? 0 ) < $requestedQty ) {
+                    $label = trim( (string) ( $stock['label'] ?? 'variant' ) );
+
+                    return responsejson( 'Quantity not available for ' . ( $label !== '' ? $label : 'variant' ) . '.', 'fail' );
+                }
+            }
         }
 
         // Get user - using auth()->user() or auth()->id() as needed
