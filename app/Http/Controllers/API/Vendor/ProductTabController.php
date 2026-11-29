@@ -289,7 +289,6 @@ class ProductTabController extends Controller
             }
 
             $product->variants = $variants;
-            $product->qty = (string) collect( $variants )->sum( fn ( $v ) => max( 0, (int) ( $v['qty'] ?? 0 ) ) );
         } else {
             $product->variants = [];
         }
@@ -298,9 +297,10 @@ class ProductTabController extends Controller
         $product->save();
 
         if ( $hasVariants ) {
-            // Sync using the in-memory normalized payload (avoid refresh wiping unsynced cast quirks).
+            // Product edit should not mutate inventory. Keep existing DB stock and
+            // only sync variant structure / metadata from the price tab payload.
             $product->variants = $variants;
-            ProductVariantService::syncFromProductVariantsJson( $product, null, false );
+            ProductVariantService::syncFromProductVariantsJson( $product, null, true );
             $product->refresh();
         } else {
             // Turned off variants: clear JSON already saved; also delete product_variants rows.
@@ -634,13 +634,20 @@ class ProductTabController extends Controller
                 'label'      => $variant['label'] ?? null,
                 'sku'        => $variant['sku'] ?? null,
                 'image'      => $variant['image'] ?? null,
-                'qty'        => max( 0, (int) ( $variant['qty'] ?? 0 ) ),
                 'sort_order' => (int) ( $variant['sort_order'] ?? $index ),
                 'options'    => array_values( (array) $options ),
                 'unit_id'    => $variant['unit_id'] ?? null,
                 'size_id'    => $variant['size_id'] ?? null,
                 'color_id'   => $variant['color_id'] ?? null,
             ];
+
+            if (
+                array_key_exists( 'qty', $variant )
+                && $variant['qty'] !== ''
+                && $variant['qty'] !== null
+            ) {
+                $row['qty'] = max( 0, (int) $variant['qty'] );
+            }
 
             // Only set price/rate when the client explicitly sent a numeric value
             // (multipart sends strings like "120" — coerce via toDecimal).
