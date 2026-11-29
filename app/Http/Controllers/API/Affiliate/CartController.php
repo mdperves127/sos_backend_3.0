@@ -434,6 +434,7 @@ class CartController extends Controller {
 
                     // If cartDetails exist, also attach them
                     if ( isset( $cartItem['cartDetails'] ) && $cartItem['cartDetails'] ) {
+                        $this->attachVariantMetaToCartDetails( $product, $cartItem['cartDetails'] );
                         $product->cart_details = $cartItem['cartDetails'];
                     }
 
@@ -567,7 +568,7 @@ class CartController extends Controller {
             $product = Product::on('tenant')
                 ->where( 'id', $cart->product_id )
                 ->where( 'status', 'active' )
-                ->select( 'id', 'name', 'selling_price', 'discount_price' )
+                ->select( 'id', 'name', 'sku', 'selling_price', 'discount_price', 'variants' )
                 ->with([
                     'productVariant.unit',
                     'productVariant.color',
@@ -625,6 +626,9 @@ class CartController extends Controller {
 
             // Attach product to cart
             $cart->product = $product;
+            if ( $cart->cartDetails && $cart->cartDetails->count() > 0 ) {
+                $this->attachVariantMetaToCartDetails( $product, $cart->cartDetails );
+            }
 
             // Step 4: Get delivery charge and courier credentials from product's tenant database
             $deliverCredential = CrossTenantQueryService::queryTenant(
@@ -707,6 +711,41 @@ class CartController extends Controller {
                 'message' => 'Your courier credential is invalid, please check and try again.',
                 'error' => $e->getMessage(),
             ] );
+        }
+    }
+
+    /**
+     * Attach variant metadata from the product's JSON-backed variant structure so
+     * cart and checkout can render the selected variant correctly.
+     *
+     * @param iterable<int, mixed> $cartDetails
+     */
+    private function attachVariantMetaToCartDetails( Product $product, iterable $cartDetails ): void
+    {
+        $presentedVariants = ProductVariantService::presentForCatalog( $product );
+        $variantMap = collect( $presentedVariants['variants'] ?? [] )->keyBy( function ( $variant ) {
+            $variant = (array) $variant;
+
+            return (int) ( $variant['variant_id'] ?? $variant['id'] ?? 0 );
+        } );
+
+        foreach ( $cartDetails as $cartDetail ) {
+            $variantId = (int) ( $cartDetail->variant_id ?? 0 );
+            if ( $variantId <= 0 ) {
+                continue;
+            }
+
+            $variant = (array) ( $variantMap->get( $variantId ) ?? [] );
+            if ( empty( $variant ) ) {
+                continue;
+            }
+
+            $cartDetail->variant_label = $variant['label'] ?? null;
+            $cartDetail->variant_key = $variant['key'] ?? null;
+            $cartDetail->variant_sku = $variant['sku'] ?? null;
+            $cartDetail->variant_options = array_values( (array) ( $variant['options'] ?? [] ) );
+            $cartDetail->variant_image = $variant['image'] ?? null;
+            $cartDetail->effective_price = $variant['price'] ?? $variant['rate'] ?? null;
         }
     }
 }
