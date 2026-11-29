@@ -264,6 +264,21 @@ class ProductTabController extends Controller
         if ( $hasVariants ) {
             $variants = $this->normalizeVariantsPayload( (array) $request->input( 'variants', [] ) );
             $variants = ProductVariantService::rehydrateVariantIds( $variants, $previousVariants );
+            $previousQtyById = collect( $previousVariants )->mapWithKeys( function ( $variant ) {
+                $variant = (array) $variant;
+                $id = (string) ( $variant['variant_id'] ?? $variant['id'] ?? '' );
+                return $id !== '' ? [$id => max( 0, (int) ( $variant['qty'] ?? 0 ) )] : [];
+            } );
+
+            $variants = collect( $variants )->map( function ( $variant ) use ( $previousQtyById ) {
+                $variant = (array) $variant;
+                $id = (string) ( $variant['variant_id'] ?? $variant['id'] ?? '' );
+                if ( ! array_key_exists( 'qty', $variant ) && $id !== '' && $previousQtyById->has( $id ) ) {
+                    $variant['qty'] = $previousQtyById->get( $id );
+                }
+                $variant['qty'] = max( 0, (int) ( $variant['qty'] ?? 0 ) );
+                return $variant;
+            } )->values()->all();
 
             if ( $variants === [] ) {
                 return response()->json( [
