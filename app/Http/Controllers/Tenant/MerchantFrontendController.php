@@ -781,6 +781,43 @@ class MerchantFrontendController extends Controller
 
     public function product( Request $request, $slug )
     {
+        $demo = app( TenantFrontendDemoDataService::class );
+        if ( $demo->isActive() ) {
+            $product = $demo->products()->first( function ( $item ) use ( $slug ) {
+                return (string) data_get( $item, 'slug' ) === (string) $slug;
+            } );
+
+            if ( ! $product ) {
+                return response()->json( [
+                    'status'  => 404,
+                    'message' => 'Product not found',
+                ] );
+            }
+
+            $related_products = $demo->products()
+                ->filter( function ( $item ) use ( $product ) {
+                    return (int) data_get( $item, 'id' ) !== (int) data_get( $product, 'id' )
+                        && (int) data_get( $item, 'category_id' ) === (int) data_get( $product, 'category_id' );
+                } )
+                ->values();
+
+            if ( ( $limit = $this->requestListLimit( $request ) ) !== null ) {
+                $related_products = $related_products->take( $limit )->values();
+            }
+
+            return response()->json( [
+                'product'          => $product,
+                'related_products' => $related_products,
+                'reviews'          => [
+                    'average_rating'  => 0.0,
+                    'total_reviews'   => 0,
+                    'reviews_preview' => [],
+                ],
+                'page_builder'     => app( \App\Http\Controllers\API\Vendor\PageBuilderController::class )
+                    ->resolvePublishedShopDetailsPageData(),
+            ] );
+        }
+
         $reviewConnection = null;
 
         if(tenant()->type == 'dropshipper') {

@@ -88,6 +88,9 @@ class PermissionTableSeeder extends Seeder
             //  General Content
             'general-update-content',
 
+            // register customer
+            'register-customer',
+
             // Advertise Content
             'faq',
             'seo',
