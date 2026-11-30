@@ -27,7 +27,7 @@ class BrandRequest extends FormRequest
     {
         return [
             'name'=>'required|unique:brands,name',
-            'image'=>'nullable|image|mimes:jpeg,png,jpg,gif'
+            'image'=>'nullable'
         ];
     }
 

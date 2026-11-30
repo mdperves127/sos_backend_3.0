@@ -16,7 +16,7 @@ class BrandController extends Controller {
         $validator = Validator::make( $request->all(), [
             'name'   => 'required|unique:brands|max:255',
             'status' => 'required|in:' . Status::Active->value . ',' . Status::Pending->value,
-            'image'  => 'nullable|image|mimes:jpeg,png,jpg,gif',
+            'image'  => 'nullable',
         ] );
 
         if ( $validator->fails() ) {
@@ -31,10 +31,7 @@ class BrandController extends Controller {
 
         $slug = slugCreate( Brand::class, $validateData['name'] );
 
-        $image = '';
-        if ( $request->hasFile( 'image' ) ) {
-            $image = fileUpload( $validateData['image'], 'uploads/brand' );
-        }
+        $image = resolveMediaOrUploadImage( $request, 'image', 'uploads/brand' ) ?? '';
 
         Brand::create( [
             'name'       => $validateData['name'],
@@ -95,7 +92,7 @@ class BrandController extends Controller {
         $validator = Validator::make( $request->all(), [
             'name'   => 'required|max:255|unique:brands,name,' . $id . ',id',
             'status' => 'required|in:active,pending',
-            'image'  => 'nullable|image|mimes:jpeg,png,jpg,gif',
+            'image'  => 'nullable',
         ] );
 
         if ( $validator->fails() ) {
@@ -115,16 +112,12 @@ class BrandController extends Controller {
             $brand->slug   = slugUpdate( Brand::class, $request->input( 'name' ), $brand->id );
             $brand->status = $request->input( 'status' );
 
-            if ( $request->hasFile( 'image' ) ) {
-                if ( File::exists( $brand->image ) ) {
+            $image = resolveMediaOrUploadImage( $request, 'image', 'uploads/brand' );
+            if ( $image ) {
+                if ( $brand->image && File::exists( $brand->image ) && ! str_contains( (string) $brand->image, 'uploads/media/' ) ) {
                     File::delete( $brand->image );
                 }
-
-                $file      = $request->file( 'image' );
-                $extension = $file->getClientOriginalExtension();
-                $filename  = time() . '.' . $extension;
-                $file->move( 'uploads/brand/', $filename );
-                $brand->image = 'uploads/brand/' . $filename;
+                $brand->image = $image;
             }
 
             $brand->save();

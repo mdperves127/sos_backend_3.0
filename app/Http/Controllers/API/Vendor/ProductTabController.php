@@ -41,8 +41,9 @@ class ProductTabController extends Controller
             'meta_title'           => 'nullable|string|max:255',
             'meta_description'     => 'nullable|string',
             'meta_keyword'         => 'nullable|array',
-            'image'                => ['nullable', 'mimes:jpeg,png,jpg,webp,gif', 'max:2048'],
-            'images.*'             => ['nullable', 'mimes:jpeg,png,jpg,webp,gif', 'max:2048'],
+            'image'                => ['nullable'],
+            'images'               => ['nullable', 'array', 'max:8'],
+            'images.*'             => ['nullable'],
         ], [
             'specification.required'     => 'At least one specification is required.',
             'specification_ans.required' => 'Specification answers are required.',
@@ -50,6 +51,10 @@ class ProductTabController extends Controller
 
         if ( $validator->fails() ) {
             return $this->validationError( $validator );
+        }
+
+        if ( $imageError = $this->validateProductImageInputs( $request ) ) {
+            return $imageError;
         }
 
         if ( count( (array) $request->input( 'specification', [] ) ) !== count( (array) $request->input( 'specification_ans', [] ) ) ) {
@@ -94,20 +99,14 @@ class ProductTabController extends Controller
             $request->input( 'specification_ans', [] )
         );
 
-        if ( $request->hasFile( 'image' ) ) {
-            $product->image = productImageUpload( $request->file( 'image' ) );
+        $mainImage = $this->resolveProductImageValue( $request, 'image' );
+        if ( $mainImage ) {
+            $product->image = $mainImage;
         }
 
         $product->save();
 
-        if ( $request->hasFile( 'images' ) ) {
-            foreach ( $request->file( 'images' ) as $image ) {
-                $proimage             = new ProductImage();
-                $proimage->product_id = $product->id;
-                $proimage->image      = productImageUpload( $image );
-                $proimage->save();
-            }
-        }
+        $this->storeProductGalleryImages( $product, $request );
 
         return response()->json( [
             'status'     => 200,
@@ -141,12 +140,17 @@ class ProductTabController extends Controller
             'meta_title'           => 'nullable|string|max:255',
             'meta_description'     => 'nullable|string',
             'meta_keyword'         => 'nullable|array',
-            'image'                => ['nullable', 'mimes:jpeg,png,jpg,webp,gif', 'max:2048'],
-            'images.*'             => ['nullable', 'mimes:jpeg,png,jpg,webp,gif', 'max:2048'],
+            'image'                => ['nullable'],
+            'images'               => ['nullable', 'array', 'max:8'],
+            'images.*'             => ['nullable'],
         ] );
 
         if ( $validator->fails() ) {
             return $this->validationError( $validator );
+        }
+
+        if ( $imageError = $this->validateProductImageInputs( $request ) ) {
+            return $imageError;
         }
 
         $product->name             = $request->name;
@@ -167,20 +171,14 @@ class ProductTabController extends Controller
             $request->input( 'specification_ans', [] )
         );
 
-        if ( $request->hasFile( 'image' ) ) {
-            $product->image = productImageUpload( $request->file( 'image' ) );
+        $mainImage = $this->resolveProductImageValue( $request, 'image' );
+        if ( $mainImage ) {
+            $product->image = $mainImage;
         }
 
         $product->save();
 
-        if ( $request->hasFile( 'images' ) ) {
-            foreach ( $request->file( 'images' ) as $image ) {
-                $proimage             = new ProductImage();
-                $proimage->product_id = $product->id;
-                $proimage->image      = productImageUpload( $image );
-                $proimage->save();
-            }
-        }
+        $this->storeProductGalleryImages( $product, $request );
 
         return response()->json( [
             'status'     => 200,
@@ -701,5 +699,141 @@ class ProductTabController extends Controller
         // (Do not use array_replace_recursive — it cannot clear arrays like variant_attributes.)
         $merged = array_merge( $this->getTabMeta( $product ), $meta );
         $product->setAttribute( 'request', json_encode( $merged, JSON_UNESCAPED_UNICODE ) );
+    }
+
+    /**
+     * Accept uploaded files or media-library URL/path strings for product images.
+     */
+    private function validateProductImageInputs( Request $request )
+    {
+        $allowedMimes = ['jpeg', 'png', 'jpg', 'webp', 'gif'];
+
+        if ( $request->hasFile( 'image' ) ) {
+            $file = $request->file( 'image' );
+            if ( ! $file->isValid() || ! in_array( strtolower( $file->getClientOriginalExtension() ), $allowedMimes, true ) ) {
+                return response()->json( [
+                    'status'  => 400,
+                    'message' => 'Please check the required fields.',
+                    'errors'  => [
+                        'image' => ['Product image must be jpeg, png, jpg, webp, or gif.'],
+                    ],
+                ], 400 );
+            }
+        } elseif ( $request->filled( 'image' ) && ! is_string( $request->input( 'image' ) ) ) {
+            return response()->json( [
+                'status'  => 400,
+                'message' => 'Please check the required fields.',
+                'errors'  => [
+                    'image' => ['Invalid product image value.'],
+                ],
+            ], 400 );
+        }
+
+        $images = $request->file( 'images', [] );
+        if ( ! is_array( $images ) ) {
+            $images = [];
+        }
+        foreach ( $images as $index => $file ) {
+            if ( ! $file ) {
+                continue;
+            }
+            if ( ! $file->isValid() || ! in_array( strtolower( $file->getClientOriginalExtension() ), $allowedMimes, true ) ) {
+                return response()->json( [
+                    'status'  => 400,
+                    'message' => 'Please check the required fields.',
+                    'errors'  => [
+                        "images.$index" => ['Gallery image must be jpeg, png, jpg, webp, or gif.'],
+                    ],
+                ], 400 );
+            }
+        }
+
+        $imageRefs = $request->input( 'images', [] );
+        if ( is_array( $imageRefs ) ) {
+            foreach ( $imageRefs as $index => $ref ) {
+                if ( $ref === null || $ref === '' || is_object( $ref ) ) {
+                    continue;
+                }
+                if ( ! is_string( $ref ) || strlen( $ref ) > 2000 ) {
+                    return response()->json( [
+                        'status'  => 400,
+                        'message' => 'Please check the required fields.',
+                        'errors'  => [
+                            "images.$index" => ['Invalid gallery image value.'],
+                        ],
+                    ], 400 );
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function resolveProductImageValue( Request $request, string $key ): ?string
+    {
+        if ( $request->hasFile( $key ) ) {
+            return productImageUpload( $request->file( $key ) );
+        }
+
+        $value = $request->input( $key );
+        if ( ! is_string( $value ) ) {
+            return null;
+        }
+
+        return $this->normalizeProductImageRef( $value );
+    }
+
+    private function storeProductGalleryImages( Product $product, Request $request ): void
+    {
+        $files = $request->file( 'images', [] );
+        if ( is_array( $files ) ) {
+            foreach ( $files as $image ) {
+                if ( ! $image ) {
+                    continue;
+                }
+                $proimage             = new ProductImage();
+                $proimage->product_id = $product->id;
+                $proimage->image      = productImageUpload( $image );
+                $proimage->save();
+            }
+        }
+
+        $refs = $request->input( 'images', [] );
+        if ( ! is_array( $refs ) ) {
+            return;
+        }
+
+        foreach ( $refs as $ref ) {
+            if ( ! is_string( $ref ) ) {
+                continue;
+            }
+            $normalized = $this->normalizeProductImageRef( $ref );
+            if ( ! $normalized ) {
+                continue;
+            }
+            $proimage             = new ProductImage();
+            $proimage->product_id = $product->id;
+            $proimage->image      = $normalized;
+            $proimage->save();
+        }
+    }
+
+    private function normalizeProductImageRef( ?string $value ): ?string
+    {
+        $value = trim( (string) $value );
+        if ( $value === '' ) {
+            return null;
+        }
+
+        if ( ! str_starts_with( $value, 'http://' ) && ! str_starts_with( $value, 'https://' ) ) {
+            return ltrim( $value, '/' );
+        }
+
+        $path = parse_url( $value, PHP_URL_PATH );
+        if ( is_string( $path ) && $path !== '' && str_contains( $path, 'uploads/' ) ) {
+            return ltrim( $path, '/' );
+        }
+
+        return $value;
     }
 }

@@ -1257,18 +1257,38 @@ class OrderController extends Controller {
                     DB::purge( $connectionName );
 
                     // Load product
-                    $product = Product::on( $connectionName )->select( 'id', 'name' )->find( $order->product_id );
+                    $product = Product::on( $connectionName )
+                        ->select( 'id', 'name', 'sku', 'image' )
+                        ->find( $order->product_id );
                     $order->product = $product;
 
-                    // Load vendor
+                    // Load vendor (merchant brand for invoice)
                     if ( isset( $order->vendor_id ) ) {
-                        $vendor = User::on( $connectionName )->select( 'id', 'name' )->find( $order->vendor_id );
+                        $vendor = User::on( $connectionName )
+                            ->select( 'id', 'name', 'email', 'number', 'image' )
+                            ->find( $order->vendor_id );
+                        if ( $vendor ) {
+                            $vendor->phone = $vendor->number;
+                            $vendor->logo  = $vendor->image;
+                        }
                         $order->vendor = $vendor;
                     }
 
-                    // Load affiliator
-                    if ( isset( $order->affiliator_id ) ) {
-                        $affiliator = User::on( $connectionName )->select( 'id', 'name' )->find( $order->affiliator_id );
+                    // Load affiliator (prefer merchant DB, fall back to current dropshipper tenant)
+                    if ( isset( $order->affiliator_id ) && (int) $order->affiliator_id > 0 ) {
+                        $affiliator = User::on( $connectionName )
+                            ->select( 'id', 'name', 'email', 'number', 'image' )
+                            ->find( $order->affiliator_id );
+
+                        if ( ! $affiliator ) {
+                            $affiliator = User::query()
+                                ->select( 'id', 'name', 'email', 'number', 'image' )
+                                ->find( $order->affiliator_id );
+                        }
+
+                        if ( $affiliator ) {
+                            $affiliator->phone = $affiliator->number;
+                        }
                         $order->affiliator = $affiliator;
                     }
 
@@ -1381,6 +1401,36 @@ class OrderController extends Controller {
                         ] )
                         ->find( $order->product_id );
                     $order->product = $product;
+
+                    // Load vendor (merchant brand for invoice)
+                    if ( isset( $order->vendor_id ) ) {
+                        $vendor = User::on( $connectionName )
+                            ->select( 'id', 'name', 'email', 'number', 'image' )
+                            ->find( $order->vendor_id );
+                        if ( $vendor ) {
+                            $vendor->phone = $vendor->number;
+                            $vendor->logo  = $vendor->image;
+                        }
+                        $order->vendor = $vendor;
+                    }
+
+                    // Load affiliator (prefer merchant DB, fall back to current dropshipper tenant)
+                    if ( isset( $order->affiliator_id ) && (int) $order->affiliator_id > 0 ) {
+                        $affiliator = User::on( $connectionName )
+                            ->select( 'id', 'name', 'email', 'number', 'image' )
+                            ->find( $order->affiliator_id );
+
+                        if ( ! $affiliator ) {
+                            $affiliator = User::query()
+                                ->select( 'id', 'name', 'email', 'number', 'image' )
+                                ->find( $order->affiliator_id );
+                        }
+
+                        if ( $affiliator ) {
+                            $affiliator->phone = $affiliator->number;
+                        }
+                        $order->affiliator = $affiliator;
+                    }
 
                     // Load product ratings with affiliate
                     $productRatings = ProductRating::on( $connectionName )

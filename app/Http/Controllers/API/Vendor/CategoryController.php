@@ -30,7 +30,8 @@ class CategoryController extends Controller {
 
     public function store( Request $request ) {
         $validator = Validator::make( $request->all(), [
-            'name' => 'required|unique:categories|max:255',
+            'name'  => 'required|unique:categories|max:255',
+            'image' => 'nullable',
         ] );
 
         if ( $validator->fails() ) {
@@ -41,12 +42,9 @@ class CategoryController extends Controller {
             ] );
         } else {
             $category = new Category;
-            if ( $request->hasFile( 'image' ) ) {
-                $file      = $request->file( 'image' );
-                $extension = $file->getClientOriginalExtension();
-                $filename  = time() . '.' . $extension;
-                $file->move( 'uploads/category/', $filename );
-                $category->image = 'uploads/category/' . $filename;
+            $image = resolveMediaOrUploadImage( $request, 'image', 'uploads/category' );
+            if ( $image ) {
+                $category->image = $image;
             }
             $category->name        = $request->input( 'name' );
             $category->slug        = Str::slug( $request->name );
@@ -77,7 +75,8 @@ class CategoryController extends Controller {
     }
     public function update( Request $request, $id ) {
         $validator = Validator::make( $request->all(), [
-            'name' => 'required|max:191|unique:categories,name,' . $id . ',id',
+            'name'  => 'required|max:191|unique:categories,name,' . $id . ',id',
+            'image' => 'nullable',
         ] );
 
         if ( $validator->fails() ) {
@@ -94,16 +93,12 @@ class CategoryController extends Controller {
                 $category->description = $request->input( 'description' );
                 $category->status      = $request->input( 'status' );
 
-                if ( $request->hasFile( 'image' ) ) {
-                    $path = $category->image;
-                    if ( File::exists( $path ) ) {
-                        File::delete( $path );
+                $image = resolveMediaOrUploadImage( $request, 'image', 'uploads/category' );
+                if ( $image ) {
+                    if ( $category->image && File::exists( $category->image ) && ! str_contains( (string) $category->image, 'uploads/media/' ) ) {
+                        File::delete( $category->image );
                     }
-                    $file      = $request->file( 'image' );
-                    $extension = $file->getClientOriginalExtension();
-                    $filename  = time() . '.' . $extension;
-                    $file->move( 'uploads/category/', $filename );
-                    $category->image = 'uploads/category/' . $filename;
+                    $category->image = $image;
                 }
 
                 $category->save();

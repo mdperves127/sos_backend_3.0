@@ -53,6 +53,43 @@ function productImageUpload( $file, $path = 'uploads/product' ) {
     return fileUpload( $file, $path );
 }
 
+/**
+ * Normalize a media-library URL or relative path for storing on models.
+ */
+function normalizeMediaImageRef( $value ): ?string {
+    $value = trim( (string) $value );
+    if ( $value === '' ) {
+        return null;
+    }
+
+    if ( ! str_starts_with( $value, 'http://' ) && ! str_starts_with( $value, 'https://' ) ) {
+        return ltrim( $value, '/' );
+    }
+
+    $path = parse_url( $value, PHP_URL_PATH );
+    if ( is_string( $path ) && $path !== '' && str_contains( $path, 'uploads/' ) ) {
+        return ltrim( $path, '/' );
+    }
+
+    return $value;
+}
+
+/**
+ * Resolve image from uploaded file or media URL/path string.
+ */
+function resolveMediaOrUploadImage( $request, string $key, string $uploadPath ) {
+    if ( $request->hasFile( $key ) ) {
+        return fileUpload( $request->file( $key ), $uploadPath );
+    }
+
+    $value = $request->input( $key );
+    if ( ! is_string( $value ) ) {
+        return null;
+    }
+
+    return normalizeMediaImageRef( $value );
+}
+
 function fileUploadFromUrl( $url, $path, $width = null, $height = null, $quality = 100 ) {
     $extension = strtolower( pathinfo( parse_url( $url, PHP_URL_PATH ) ?? '', PATHINFO_EXTENSION ) ?: 'jpg' );
     if ( ! in_array( $extension, ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg'], true ) ) {
