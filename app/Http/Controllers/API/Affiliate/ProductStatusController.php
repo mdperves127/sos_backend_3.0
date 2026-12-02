@@ -14,6 +14,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use App\Services\CrossTenantQueryService;
 use App\Services\DropshipperAccessService;
+use App\Services\DropshipperPricingService;
+use Illuminate\Support\Facades\Schema;
 
 class ProductStatusController extends Controller {
 
@@ -297,12 +299,12 @@ class ProductStatusController extends Controller {
 
             // Load product from the tenant database using product_id
             // Example: if tenant_id = "two" and product_id = 1, get product id=1 from tenant "two"'s database
-            $product = Product::on( $connectionName )
-                ->select( 'id', 'name', 'selling_price', 'discount_price', 'image' )
-                ->find( $productDetail->product_id );
+            $product = $this->loadProductWithDropshipperPricing(
+                $connectionName,
+                (int) $productDetail->product_id
+            );
 
             if ( $product ) {
-                $product->load( 'productImage' );
                 $productDetail->product = $product;
 
                 // Apply search filter after loading product
@@ -654,5 +656,46 @@ class ProductStatusController extends Controller {
             'auto_approved'         => $autoApprove,
             'product_detail_status' => (int) $result['detail']->status,
         ] );
+    }
+
+    /**
+     * Load a merchant product with dropshipper pricing rules for list/detail UIs.
+     */
+    private function loadProductWithDropshipperPricing( string $connectionName, int $productId ): ?Product {
+        $productColumns = [
+            'id',
+            'name',
+            'selling_price',
+            'discount_price',
+            'image',
+        ];
+
+        foreach ( [
+            'allow_custom_selling_price',
+            'dropshipper_price_mode',
+            'dropshipper_min_price',
+            'dropshipper_max_price',
+            'dropshipper_fixed_price',
+        ] as $pricingColumn ) {
+            if ( Schema::connection( $connectionName )->hasColumn( 'products', $pricingColumn ) ) {
+                $productColumns[] = $pricingColumn;
+            }
+        }
+
+        $product = Product::on( $connectionName )
+            ->select( $productColumns )
+            ->find( $productId );
+
+        if ( ! $product ) {
+            return null;
+        }
+
+        $product->load( 'productImage' );
+        $product->setAttribute(
+            'dropshipper_pricing',
+            DropshipperPricingService::publicRules( $product )
+        );
+
+        return $product;
     }
 }

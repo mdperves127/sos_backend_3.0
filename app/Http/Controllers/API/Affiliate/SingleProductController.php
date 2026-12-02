@@ -115,6 +115,11 @@ class SingleProductController extends Controller {
             ->find( $id );
 
         if ( $product ) {
+            $product->setAttribute(
+                'dropshipper_pricing',
+                DropshipperPricingService::publicRules( $product )
+            );
+
             return response()->json( [
                 'status'  => 200,
                 'product' => $product,
