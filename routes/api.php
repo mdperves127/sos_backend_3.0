@@ -49,6 +49,7 @@ use App\Http\Controllers\CpanelController;
 use App\Http\Controllers\DollerRateController;
 use App\Http\Controllers\RenewController;
 use App\Http\Controllers\SubscriptionController;
+use App\Http\Controllers\TenantPortalLoginController;
 use App\Http\Controllers\TenantRegistrationController;
 use App\Http\Controllers\TenantVerificationController;
 use App\Http\Controllers\Tenant\CustomDomainController;
@@ -253,6 +254,7 @@ Route::prefix( 'tenants/verification' )->group( function () {
 } );
 Route::post( '/tenants/register/validate', [TenantRegistrationController::class, 'validateRegistration'] );
 Route::post( '/tenants/register', [TenantRegistrationController::class, 'register'] );
+Route::post( '/tenants/portal/login', [TenantPortalLoginController::class, 'login'] );
 
 Route::get( 'have/tenant/{tenant}', [TenantRegistrationController::class, 'haveTenant'] )
     ->where( 'tenant', '.*' );
