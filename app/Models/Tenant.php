@@ -61,7 +61,7 @@ class Tenant extends BaseTenant implements TenantWithDatabase
             'type',
             'status',
             'balance',
-            'password',
+            // password has no dedicated column locally; VirtualColumn stores it in `data`.
             'data',
             'created_at',
             'updated_at',

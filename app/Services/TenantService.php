@@ -10,6 +10,7 @@ use Stancl\Tenancy\Database\Models\Domain;
 use Exception;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
 
 class TenantService
@@ -48,7 +49,7 @@ class TenantService
                 'domain'       => $data['domain'] ?? null,
             ]);
 
-            // Create the tenant without storing password in database.
+            // Create the tenant. Hash the password before saving on the central tenants row.
             // TenantCreated pipeline (CreateDatabase → Migrate → Seed → CreateTenantUser) runs here.
             try {
                 $phone = $data['phone'] ?? $data['number'] ?? null;
@@ -65,7 +66,7 @@ class TenantService
                     'owner_name' => $data['owner_name'],
                     'type' => $data['type'],
                     'status' => $data['status'] ?? 'pending',
-                    'data' => null // Don't store password in database
+                    'password' => Hash::make( (string) $data['password'] ),
                 ]);
             } catch ( Exception $e ) {
                 // Pipeline can leave an orphan central tenant row if DB create/migrate fails.
