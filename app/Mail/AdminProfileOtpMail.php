@@ -23,18 +23,11 @@ class AdminProfileOtpMail extends Mailable
     {
         $isEmailChange = $this->purpose === 'email_change';
 
-        $data = [
-            'token'          => $this->code,
-            'userName'       => $this->userName,
-            'expiresMinutes' => self::OTP_TTL_MINUTES,
-            'title'          => $isEmailChange ? 'Confirm email change' : 'Confirm password change',
-            'heading'        => $isEmailChange ? 'Confirm your new email' : 'Confirm password change',
-            'intro'          => $isEmailChange
-                ? 'You requested to change your admin account email. Enter this code to confirm the new address.'
-                : 'You requested to change your admin account password. Enter this code to continue.',
-        ];
-
         return $this->subject( $isEmailChange ? 'Confirm your email change' : 'Confirm your password change' )
-            ->view( 'emails.admin_profile_otp', $data );
+            ->text( 'emails.text.admin_profile_otp', [
+                'token'          => $this->code,
+                'expiresMinutes' => self::OTP_TTL_MINUTES,
+                'label'          => $isEmailChange ? 'Email change OTP' : 'Password change OTP',
+            ] );
     }
 }

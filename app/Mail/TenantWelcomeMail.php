@@ -36,16 +36,14 @@ class TenantWelcomeMail extends Mailable
 
     public function build()
     {
-        $data = [
-            'ownerName'   => $this->ownerName,
-            'companyName' => $this->companyName,
-            'email'       => $this->email,
-            'domainUrl'   => $this->domainUrl,
-            'type'        => $this->type,
-        ];
+        $storeUrl = str_starts_with( $this->domainUrl, 'http' )
+            ? $this->domainUrl
+            : 'https://' . $this->domainUrl;
 
         return $this->subject( 'Welcome - your account is ready' )
-            ->view( 'emails.tenant_welcome', $data )
-            ->text( 'emails.text.tenant_welcome', $data );
+            ->text( 'emails.text.tenant_welcome', [
+                'storeUrl' => $storeUrl,
+                'email'    => $this->email,
+            ] );
     }
 }

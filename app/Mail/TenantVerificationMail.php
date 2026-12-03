@@ -21,14 +21,10 @@ class TenantVerificationMail extends Mailable
 
     public function build()
     {
-        $data = [
-            'token'          => $this->code,
-            'userName'       => $this->userName,
-            'expiresMinutes' => self::OTP_TTL_MINUTES,
-        ];
-
         return $this->subject( 'Verify your registration' )
-            ->view( 'emails.tenant_verification', $data )
-            ->text( 'emails.text.tenant_verification', $data );
+            ->text( 'emails.text.tenant_verification', [
+                'token'          => $this->code,
+                'expiresMinutes' => self::OTP_TTL_MINUTES,
+            ] );
     }
 }
