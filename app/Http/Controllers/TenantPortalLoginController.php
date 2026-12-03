@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Tenant;
+use App\Support\TenantAuthSession;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -12,6 +13,7 @@ class TenantPortalLoginController extends Controller
 {
     /**
      * Merchant / Dropshipper login against central tenants.data.password.
+     * Returns Sanctum session payload for next-auth (same shape as /auth/login).
      */
     public function login( Request $request ): JsonResponse
     {
@@ -39,7 +41,7 @@ class TenantPortalLoginController extends Controller
             ], 401 );
         }
 
-        $type = $this->resolveTenantType( $tenant );
+        $type = TenantAuthSession::resolveTenantType( $tenant );
         if ( ! in_array( $type, ['merchant', 'dropshipper'], true ) ) {
             return response()->json( [
                 'success' => false,
@@ -47,58 +49,29 @@ class TenantPortalLoginController extends Controller
             ], 403 );
         }
 
-        $storedHash = $this->resolveStoredPasswordHash( $tenant );
-        if ( ! is_string( $storedHash ) || $storedHash === '' || ! Hash::check( (string) $request->input( 'password' ), $storedHash ) ) {
+        $plainPassword = (string) $request->input( 'password' );
+        $storedHash    = TenantAuthSession::resolveStoredPasswordHash( $tenant );
+
+        if ( ! is_string( $storedHash ) || $storedHash === '' || ! Hash::check( $plainPassword, $storedHash ) ) {
             return response()->json( [
                 'success' => false,
                 'message' => 'Invalid credentials',
             ], 401 );
         }
 
-        $domain = $tenant->domains()->value( 'domain' );
+        $session = TenantAuthSession::issue( $tenant, $plainPassword );
+
+        if ( ! $session ) {
+            return response()->json( [
+                'success' => false,
+                'message' => 'Tenant workspace is not ready yet. Please try again in a moment.',
+            ], 503 );
+        }
 
         return response()->json( [
             'success' => true,
             'message' => 'Login successful',
-            'data'    => [
-                'tenant_id'    => $tenant->id,
-                'type'         => $type,
-                'email'        => $tenant->email,
-                'company_name' => $tenant->company_name,
-                'owner_name'   => $tenant->owner_name,
-                'domain'       => $domain,
-            ],
+            'data'    => $session,
         ] );
-    }
-
-    private function resolveTenantType( Tenant $tenant ): ?string
-    {
-        $type = $tenant->type;
-        if ( is_string( $type ) && $type !== '' ) {
-            return $type;
-        }
-
-        $dataType = data_get( $tenant->data, 'type' );
-
-        return is_string( $dataType ) && $dataType !== '' ? $dataType : null;
-    }
-
-    /**
-     * Password is stored in tenants.data JSON as data.password (bcrypt).
-     */
-    private function resolveStoredPasswordHash( Tenant $tenant ): ?string
-    {
-        $fromData = data_get( $tenant->data, 'password' );
-        if ( is_string( $fromData ) && $fromData !== '' ) {
-            return $fromData;
-        }
-
-        // VirtualColumn accessor fallback when password lives in data.
-        $fromAttribute = $tenant->password;
-        if ( is_string( $fromAttribute ) && $fromAttribute !== '' ) {
-            return $fromAttribute;
-        }
-
-        return null;
     }
 }

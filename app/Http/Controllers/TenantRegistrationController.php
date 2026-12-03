@@ -7,13 +7,8 @@ use App\Http\Requests\TenantRegistrationRequest;
 use App\Services\TenantService;
 use App\Services\CustomDomainService;
 use App\Support\RegistrationTimer;
-use Illuminate\Http\Request;
+use App\Support\TenantAuthSession;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Support\Facades\Validator;
-use Illuminate\Support\Str;
-use App\Models\Tenant;
-use Stancl\Tenancy\Database\Models\Domain;
-use App\Models\User;
 
 class TenantRegistrationController extends Controller
 {
@@ -59,32 +54,47 @@ class TenantRegistrationController extends Controller
             $data = $request->validated();
             $data['status'] = $data['status'] ?? 'pending';
             $result = $this->tenantService->createTenant( $data );
-            // dd($result);
 
-            $response = response()->json([
+            $session = TenantAuthSession::issue(
+                $result['tenant'],
+                (string) ( $data['password'] ?? '' )
+            );
+
+            $responseData = [
+                'tenant_id'             => $result['tenant_id'],
+                'domain'                => $request->domain,
+                'type'                  => $request->type ?? 'dropshipper',
+                'tenant_type'           => $request->type ?? 'dropshipper',
+                'company_name'          => $request->company_name,
+                'email'                 => $request->email,
+                'phone'                 => $result['tenant']->phone,
+                'domain_url'            => $result['domain_url'],
+                'welcome_email_sent'    => $result['welcome_email']['sent'] ?? false,
+                'welcome_email_error'   => $result['welcome_email']['error'] ?? null,
+                'welcome_email_queued'  => $result['welcome_email']['queued'] ?? false,
+                'subdomain'             => [
+                    'status'  => $result['subdomain']['status'] ?? 0,
+                    'message' => $result['subdomain']['message']
+                        ?? $result['subdomain']['error']
+                        ?? null,
+                    'full_domain' => $result['subdomain']['full_domain']
+                        ?? $result['domain_url'],
+                ],
+            ];
+
+            // Attach Sanctum session so storefront can skip wait UX and enter dashboard.
+            if ( is_array( $session ) ) {
+                $responseData = array_merge( $responseData, $session );
+                // Prefer the bare registration domain for frontend redirects.
+                $responseData['domain'] = $request->domain;
+                $responseData['tenant_type'] = $session['tenant_type'] ?? $responseData['tenant_type'];
+            }
+
+            $response = response()->json( [
                 'success' => true,
                 'message' => 'Tenant registered successfully',
-                'data' => [
-                    'tenant_id' => $result['tenant_id'],
-                    'domain' => $request->domain,
-                    'type' => $request->type ?? 'dropshipper',
-                    'company_name' => $request->company_name,
-                    'email' => $request->email,
-                    'phone' => $result['tenant']->phone,
-                    'domain_url' => $result['domain_url'],
-                    'welcome_email_sent' => $result['welcome_email']['sent'] ?? false,
-                    'welcome_email_error' => $result['welcome_email']['error'] ?? null,
-                    'welcome_email_queued' => $result['welcome_email']['queued'] ?? false,
-                    'subdomain' => [
-                        'status'  => $result['subdomain']['status'] ?? 0,
-                        'message' => $result['subdomain']['message']
-                            ?? $result['subdomain']['error']
-                            ?? null,
-                        'full_domain' => $result['subdomain']['full_domain']
-                            ?? $result['domain_url'],
-                    ],
-                ]
-            ], 201);
+                'data'    => $responseData,
+            ], 201 );
             RegistrationTimer::mark( 'response_build_ms' );
 
             return $response;

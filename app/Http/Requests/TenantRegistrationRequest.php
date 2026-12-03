@@ -3,7 +3,9 @@
 namespace App\Http\Requests;
 
 use App\Support\RegistrationTimer;
+use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
 
 class TenantRegistrationRequest extends FormRequest
@@ -103,6 +105,16 @@ class TenantRegistrationRequest extends FormRequest
     protected function passedValidation(): void
     {
         RegistrationTimer::mark( 'validation_ms' );
+    }
+
+    protected function failedValidation( Validator $validator )
+    {
+        throw new HttpResponseException( response()->json( [
+            'success'            => false,
+            'message'            => 'Validation failed',
+            'errors'             => $validator->errors(),
+            'validation_errors'  => $validator->errors(),
+        ], 422 ) );
     }
 
     private function resolveFullDomain( string $domain ): string
