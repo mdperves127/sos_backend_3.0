@@ -529,8 +529,7 @@ class MerchantFrontendController extends Controller
             $products = $this->filterProductCollectionByPrice( $products, $request );
         } else {
             $productQuery = $this->applyWebsiteVisibleProductFilter(
-                Product::where( 'status', 'active' )
-                    ->with( 'category', 'subcategory', 'brand', 'productImage', 'productdetails' )
+                Product::with( 'category', 'subcategory', 'brand', 'productImage', 'productdetails' )
             );
 
             $this->applyStorefrontProductFilters( $productQuery, $request, false );
@@ -934,7 +933,6 @@ class MerchantFrontendController extends Controller
 
             $relatedQuery = $this->applyWebsiteVisibleProductFilter(
                 Product::with( 'category', 'subcategory', 'brand', 'productImage', 'productdetails', 'vendor' )
-                    ->where( 'status', 'active' )
                     ->where( 'category_id', $product->category_id )
                     ->where( 'id', '!=', $product->id )
             );
@@ -1601,8 +1599,7 @@ class MerchantFrontendController extends Controller
             }
         } else {
             $query = $this->applyWebsiteVisibleProductFilter(
-                Product::where( 'status', 'active' )
-                    ->where( 'subcategory_id', $filterId )
+                Product::where( 'subcategory_id', $filterId )
                     ->with( 'category', 'subcategory', 'brand', 'productImage', 'productdetails' )
             );
             $query = $this->applyStorefrontCatalogFilter( $query );
@@ -1619,8 +1616,7 @@ class MerchantFrontendController extends Controller
 
                 if ( $subcategory ) {
                     $categoryQuery = $this->applyWebsiteVisibleProductFilter(
-                        Product::where( 'status', 'active' )
-                            ->where( 'category_id', $subcategory->category_id )
+                        Product::where( 'category_id', $subcategory->category_id )
                             ->with( 'category', 'subcategory', 'brand', 'productImage', 'productdetails' )
                     );
                     $categoryQuery = $this->applyStorefrontCatalogFilter( $categoryQuery );
@@ -1653,8 +1649,7 @@ class MerchantFrontendController extends Controller
         $category_id = $category_id ?? $request->query( 'category_id' );
 
         $query = $this->applyWebsiteVisibleProductFilter(
-            Product::where( 'status', 'active' )
-                ->where( 'name', 'like', '%' . $search . '%' )
+            Product::where( 'name', 'like', '%' . $search . '%' )
                 ->with( 'category', 'subcategory', 'brand', 'productImage', 'productdetails' )
         );
 
