@@ -53,6 +53,7 @@ use App\Http\Controllers\TenantPortalLoginController;
 use App\Http\Controllers\TenantRegistrationController;
 use App\Http\Controllers\TenantVerificationController;
 use App\Http\Controllers\Tenant\CustomDomainController;
+use App\Http\Controllers\Tenant\SubscriptionPackageController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\API\HistoryController;
 
@@ -255,6 +256,19 @@ Route::prefix( 'tenants/verification' )->group( function () {
 Route::post( '/tenants/register/validate', [TenantRegistrationController::class, 'validateRegistration'] );
 Route::post( '/tenants/register', [TenantRegistrationController::class, 'register'] );
 Route::post( '/tenants/portal/login', [TenantPortalLoginController::class, 'login'] );
+
+// Same tenant-subscription APIs as tenant.php, usable from the central API host.
+// Pass tenant_id (header X-Tenant-ID, body, or query) + tenant Bearer token.
+Route::prefix( 'tenant-subscription' )
+    ->middleware( ['initializeTenancyFromRequest', 'tenantAuth'] )
+    ->group( function () {
+        Route::get( 'custom-package', [SubscriptionPackageController::class, 'index'] );
+        Route::get( 'custom-package/{id}', [SubscriptionPackageController::class, 'show'] );
+        Route::get( 'buy/subscription/{id}', [BuySubscription::class, 'buy'] );
+        Route::post( 'apply/coupon', [BuySubscription::class, 'coupon'] );
+        Route::post( 'buy-subscription', [BuySubscription::class, 'buysubscription'] );
+        Route::post( 'renew-subscription', [RenewController::class, 'store'] );
+    } );
 
 Route::get( 'have/tenant/{tenant}', [TenantRegistrationController::class, 'haveTenant'] )
     ->where( 'tenant', '.*' );
