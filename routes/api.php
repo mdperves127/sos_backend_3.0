@@ -52,7 +52,10 @@ use App\Http\Controllers\SubscriptionController;
 use App\Http\Controllers\TenantPortalLoginController;
 use App\Http\Controllers\TenantRegistrationController;
 use App\Http\Controllers\TenantVerificationController;
+use App\Http\Controllers\Tenant\AdvertiseController as TenantAdvertiseController;
 use App\Http\Controllers\Tenant\CustomDomainController;
+use App\Http\Controllers\Tenant\ServiceController as TenantServiceController;
+use App\Http\Controllers\Tenant\ServiceOrderController as TenantServiceOrderController;
 use App\Http\Controllers\Tenant\SubscriptionPackageController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\API\HistoryController;
@@ -257,11 +260,10 @@ Route::post( '/tenants/register/validate', [TenantRegistrationController::class,
 Route::post( '/tenants/register', [TenantRegistrationController::class, 'register'] );
 Route::post( '/tenants/portal/login', [TenantPortalLoginController::class, 'login'] );
 
-// Same tenant-subscription APIs as tenant.php, usable from the central API host.
-// Pass tenant_id (header X-Tenant-ID, body, or query) + tenant Bearer token.
-Route::prefix( 'tenant-subscription' )
-    ->middleware( ['initializeTenancyFromRequest', 'tenantAuth'] )
-    ->group( function () {
+// Same tenant APIs as tenant.php, usable from the central API host.
+// Pass tenant_id (header X-Tenant-ID, body, or query) + tenant Bearer token from portal login.
+Route::middleware( ['initializeTenancyFromRequest', 'tenantAuth'] )->group( function () {
+    Route::prefix( 'tenant-subscription' )->group( function () {
         Route::get( 'custom-package', [SubscriptionPackageController::class, 'index'] );
         Route::get( 'custom-package/{id}', [SubscriptionPackageController::class, 'show'] );
         Route::get( 'buy/subscription/{id}', [BuySubscription::class, 'buy'] );
@@ -269,6 +271,33 @@ Route::prefix( 'tenant-subscription' )
         Route::post( 'buy-subscription', [BuySubscription::class, 'buysubscription'] );
         Route::post( 'renew-subscription', [RenewController::class, 'store'] );
     } );
+
+    Route::prefix( 'tenant-advertise' )->group( function () {
+        Route::get( '/', [TenantAdvertiseController::class, 'index'] );
+        Route::get( 'count', [TenantAdvertiseController::class, 'advertiseCount'] );
+        Route::get( '/{id}', [TenantAdvertiseController::class, 'show'] );
+    } );
+    Route::post( 'tenant/create-advertise', [TenantAdvertiseController::class, 'store'] );
+
+    Route::prefix( 'tenant-service' )->group( function () {
+        Route::apiResource( '/order', ServiceOrderController::class );
+
+        Route::resource( '/', TenantServiceController::class );
+        Route::get( '/view/{id}', [TenantServiceController::class, 'view'] );
+        Route::post( '/edit/{id}', [TenantServiceController::class, 'edit'] );
+        Route::delete( '/delete/{id}', [TenantServiceController::class, 'delete'] );
+
+        Route::get( '/count', [TenantServiceController::class, 'serviceCount'] );
+        Route::get( 'buy-count', [TenantServiceController::class, 'serviceBuyCount'] );
+        Route::get( 'order/count', [TenantServiceOrderController::class, 'serviceOrderCount'] );
+
+        Route::get( '/orders', [TenantServiceController::class, 'serviceorders'] );
+        Route::post( '/status', [TenantServiceController::class, 'statusChange'] );
+        Route::get( '/orders/view/{id}', [TenantServiceController::class, 'ordersview'] );
+        Route::get( '/myorders/{id}', [TenantServiceController::class, 'singlemyorder'] );
+        Route::get( '/category-subcategory', [TenantServiceController::class, 'categorysubcategory'] );
+    } );
+} );
 
 Route::get( 'have/tenant/{tenant}', [TenantRegistrationController::class, 'haveTenant'] )
     ->where( 'tenant', '.*' );
