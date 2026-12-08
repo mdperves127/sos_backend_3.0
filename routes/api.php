@@ -56,6 +56,7 @@ use App\Http\Controllers\Tenant\AdvertiseController as TenantAdvertiseController
 use App\Http\Controllers\Tenant\CustomDomainController;
 use App\Http\Controllers\Tenant\ServiceController as TenantServiceController;
 use App\Http\Controllers\Tenant\ServiceOrderController as TenantServiceOrderController;
+use App\Http\Controllers\Tenant\PortalProfileController;
 use App\Http\Controllers\Tenant\SubscriptionPackageController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\API\HistoryController;
@@ -265,6 +266,9 @@ Route::post( '/tenants/portal/login', [TenantPortalLoginController::class, 'logi
 // Auth: portal Bearer token from POST /api/tenants/portal/login (+ optional tenant_id).
 $centralDomains = array_values( array_filter( config( 'tenancy.central_domains', [] ) ) );
 $registerCentralTenantApis = function () {
+    // Main-site /tenant/* profile (affsell.online — not subdomain).
+    Route::get( 'tenant-profile', [PortalProfileController::class, 'show'] );
+
     Route::prefix( 'tenant-subscription' )->group( function () {
         Route::get( 'custom-package', [SubscriptionPackageController::class, 'index'] );
         Route::get( 'custom-package/{id}', [SubscriptionPackageController::class, 'show'] );
