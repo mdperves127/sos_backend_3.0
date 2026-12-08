@@ -80,6 +80,7 @@ class Kernel extends HttpKernel
         'initializeTenancy' => \Stancl\Tenancy\Middleware\InitializeTenancyByDomain::class,
         'initializeTenancyFromRoute' => \App\Http\Middleware\InitializeTenancyFromRoute::class,
         'initializeTenancyFromRequest' => \App\Http\Middleware\InitializeTenancyFromRequest::class,
+        'identifyCentralTenant' => \App\Http\Middleware\IdentifyCentralTenant::class,
         'preventTenancyOnAdmin' => \App\Http\Middleware\PreventTenancyOnAdminRoutes::class,
         'adminDatabase' => \App\Http\Middleware\ForceAdminBaseDatabase::class,
         'adminAuth' => \App\Http\Middleware\SimpleSanctumMiddleware::class,

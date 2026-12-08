@@ -3,14 +3,13 @@
 namespace App\Support;
 
 use App\Models\Tenant;
-use App\Models\User;
 use App\Models\UserSubscription;
-use Illuminate\Support\Facades\Hash;
 
 class TenantAuthSession
 {
     /**
-     * Build next-auth-compatible session payload for a tenant admin user.
+     * Build next-auth-compatible session payload for portal login.
+     * Uses the central database only — no tenant DB bootstrap.
      *
      * @return array{user: array, token: string, tenant_id: string, tenant_type: string, domain: string|null, company_name: string|null, email: string|null}|null
      */
@@ -22,64 +21,37 @@ class TenantAuthSession
         }
 
         $domain = $tenant->domains()->value( 'domain' );
-        $payload = null;
 
-        $tenant->run( function () use ( $tenant, $type, $domain, $plainPassword, &$payload ) {
-            $user = User::on( 'tenant' )
-                ->where( 'email', $tenant->email )
-                ->orderBy( 'id' )
-                ->first();
+        $usersubscription = UserSubscription::on( 'mysql' )
+            ->where( 'tenant_id', $tenant->id )
+            ->latest( 'id' )
+            ->with( 'subscription:id,card_heading' )
+            ->without( 'user' )
+            ->first();
 
-            if ( ! $user && is_string( $plainPassword ) && $plainPassword !== '' ) {
-                // Safety net if CreateTenantUser did not run for some reason.
-                $user = User::on( 'tenant' )->create( [
-                    'name'      => $tenant->owner_name ?: $tenant->company_name ?: 'Owner',
-                    'email'     => $tenant->email,
-                    'password'  => Hash::make( $plainPassword ),
-                    'last_seen' => now(),
-                    'role_type' => 'admin',
-                ] );
-            }
+        $token = PortalToken::issue( $tenant );
 
-            if ( ! $user ) {
-                return;
-            }
-
-            $user->update( ['last_seen' => now()] );
-
-            $usersubscription = UserSubscription::on( 'mysql' )
-                ->where( 'tenant_id', $tenant->id )
-                ->latest( 'id' )
-                ->with( 'subscription:id,card_heading' )
-                ->without( 'user' )
-                ->first();
-
-            $token = $user->createToken( 'tenant-auth-token' )->plainTextToken;
-
-            $payload = [
-                'user' => [
-                    'id'               => $user->id,
-                    'name'             => $user->name,
-                    'email'            => $user->email,
-                    'last_seen'        => $user->last_seen,
-                    'role_type'        => $user->role_type,
-                    'vendor_role_id'   => $user->vendor_role_id,
-                    'usersubscription' => $usersubscription ? [
-                        'id'           => $usersubscription->id,
-                        'subscription' => $usersubscription->subscription,
-                    ] : null,
-                ],
-                'token'         => $token,
-                'tenant_id'     => $tenant->id,
-                'tenant_type'   => $type,
-                'domain'        => $domain,
-                'company_name'  => $tenant->company_name,
-                'email'         => $tenant->email,
-                'owner_name'    => $tenant->owner_name,
-            ];
-        } );
-
-        return $payload;
+        return [
+            'user' => [
+                'id'               => $tenant->id,
+                'name'             => $tenant->owner_name ?: $tenant->company_name ?: 'Owner',
+                'email'            => $tenant->email,
+                'last_seen'        => now()->toDateTimeString(),
+                'role_type'        => 'admin',
+                'vendor_role_id'   => null,
+                'usersubscription' => $usersubscription ? [
+                    'id'           => $usersubscription->id,
+                    'subscription' => $usersubscription->subscription,
+                ] : null,
+            ],
+            'token'        => $token,
+            'tenant_id'    => $tenant->id,
+            'tenant_type'  => $type,
+            'domain'       => $domain,
+            'company_name' => $tenant->company_name,
+            'email'        => $tenant->email,
+            'owner_name'   => $tenant->owner_name,
+        ];
     }
 
     public static function resolveTenantType( Tenant $tenant ): ?string

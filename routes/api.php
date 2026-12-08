@@ -260,9 +260,11 @@ Route::post( '/tenants/register/validate', [TenantRegistrationController::class,
 Route::post( '/tenants/register', [TenantRegistrationController::class, 'register'] );
 Route::post( '/tenants/portal/login', [TenantPortalLoginController::class, 'login'] );
 
-// Same tenant APIs as tenant.php, usable from the central API host.
-// Pass tenant_id (header X-Tenant-ID, body, or query) + tenant Bearer token from portal login.
-Route::middleware( ['initializeTenancyFromRequest', 'tenantAuth'] )->group( function () {
+// Central-host portal APIs (affsell.online / localhost). Main DB only —
+// no domain tenant resolution and no tenant DB bootstrap.
+// Auth: portal Bearer token from POST /api/tenants/portal/login (+ optional tenant_id).
+$centralDomains = array_values( array_filter( config( 'tenancy.central_domains', [] ) ) );
+$registerCentralTenantApis = function () {
     Route::prefix( 'tenant-subscription' )->group( function () {
         Route::get( 'custom-package', [SubscriptionPackageController::class, 'index'] );
         Route::get( 'custom-package/{id}', [SubscriptionPackageController::class, 'show'] );
@@ -297,7 +299,17 @@ Route::middleware( ['initializeTenancyFromRequest', 'tenantAuth'] )->group( func
         Route::get( '/myorders/{id}', [TenantServiceController::class, 'singlemyorder'] );
         Route::get( '/category-subcategory', [TenantServiceController::class, 'categorysubcategory'] );
     } );
-} );
+};
+
+if ( $centralDomains === [] ) {
+    Route::middleware( ['identifyCentralTenant'] )->group( $registerCentralTenantApis );
+} else {
+    foreach ( $centralDomains as $centralDomain ) {
+        Route::domain( $centralDomain )
+            ->middleware( ['identifyCentralTenant'] )
+            ->group( $registerCentralTenantApis );
+    }
+}
 
 Route::get( 'have/tenant/{tenant}', [TenantRegistrationController::class, 'haveTenant'] )
     ->where( 'tenant', '.*' );

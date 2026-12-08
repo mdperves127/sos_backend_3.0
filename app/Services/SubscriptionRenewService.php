@@ -151,21 +151,27 @@ class SubscriptionRenewService {
         // vendor_services is in central DB (mysql) with tenant_id - not in tenant DB
         $servicecreated  = VendorService::on( 'mysql' )->where( 'tenant_id', $tenant->id )->count();
 
-        if ( $getusertype == 'vendor' ) {
-            $productcreated   = Product::on( 'tenant' )->where( 'user_id', auth()->id() )->count();
-            $affiliaterequest = ProductDetails::on( 'tenant' )->where( ['vendor_id' => auth()->id(), 'status' => 1] )->count();
+        // Product/affiliate tables live in the tenant DB. Central portal routes stay on mysql only.
+        $tenantDbReady = config( 'database.default' ) === 'tenant';
 
+        if ( $getusertype == 'vendor' ) {
             if ( $getsubscription->service_qty < $servicecreated ) {
                 $qty = $servicecreated - $getsubscription->service_qty;
                 return responsejson( 'You can not renew now. You should delete ' . $qty . ' service', 'fail' );
             }
-            if ( $getsubscription->product_qty < $productcreated ) {
-                $qty = $productcreated - $getsubscription->product_qty;
-                return responsejson( 'You can not renew now. You should delete ' . $qty . ' product ', 'fail' );
-            }
-            if ( $getsubscription->affiliate_request < $affiliaterequest ) {
-                $qty = $affiliaterequest - $getsubscription->affiliate_request;
-                return responsejson( 'You can not renew now. You should delete ' . $qty . ' product request ', 'fail' );
+
+            if ( $tenantDbReady ) {
+                $productcreated   = Product::on( 'tenant' )->where( 'user_id', auth()->id() )->count();
+                $affiliaterequest = ProductDetails::on( 'tenant' )->where( ['vendor_id' => auth()->id(), 'status' => 1] )->count();
+
+                if ( $getsubscription->product_qty < $productcreated ) {
+                    $qty = $productcreated - $getsubscription->product_qty;
+                    return responsejson( 'You can not renew now. You should delete ' . $qty . ' product ', 'fail' );
+                }
+                if ( $getsubscription->affiliate_request < $affiliaterequest ) {
+                    $qty = $affiliaterequest - $getsubscription->affiliate_request;
+                    return responsejson( 'You can not renew now. You should delete ' . $qty . ' product request ', 'fail' );
+                }
             }
         }
 
@@ -174,14 +180,17 @@ class SubscriptionRenewService {
                 $qty = $servicecreated - $getsubscription->service_create;
                 return responsejson( 'You can not renew now. You should delete ' . $qty . ' service', 'fail' );
             }
-            $product_request = ProductDetails::on( 'tenant' )->where( 'user_id', auth()->id() )->count();
-            $product_approve = ProductDetails::on( 'tenant' )->where( ['user_id' => auth()->id(), 'status' => 1] )->count();
 
-            if ( $getsubscription->product_request < $product_request ) {
-                return responsejson( 'You can not renew now. You should contact to admin', 'fail' );
-            }
-            if ( $getsubscription->product_approve < $product_approve ) {
-                return responsejson( 'You can not renew now. You should contact to admin', 'fail' );
+            if ( $tenantDbReady ) {
+                $product_request = ProductDetails::on( 'tenant' )->where( 'user_id', auth()->id() )->count();
+                $product_approve = ProductDetails::on( 'tenant' )->where( ['user_id' => auth()->id(), 'status' => 1] )->count();
+
+                if ( $getsubscription->product_request < $product_request ) {
+                    return responsejson( 'You can not renew now. You should contact to admin', 'fail' );
+                }
+                if ( $getsubscription->product_approve < $product_approve ) {
+                    return responsejson( 'You can not renew now. You should contact to admin', 'fail' );
+                }
             }
         }
 

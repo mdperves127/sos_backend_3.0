@@ -13,7 +13,7 @@ class TenantPortalLoginController extends Controller
 {
     /**
      * Merchant / Dropshipper login against central tenants.data.password.
-     * Returns Sanctum session payload for next-auth (same shape as /auth/login).
+     * Returns a central portal token (main DB only — no tenant DB).
      */
     public function login( Request $request ): JsonResponse
     {

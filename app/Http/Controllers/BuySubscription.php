@@ -58,18 +58,27 @@ class BuySubscription extends Controller {
     function buysubscription( BuysubscriptionRequest $request ) {
         $validateData = $request->validated();
 
-        // if ( function_exists( 'tenant' ) && tenant() ) {
+        if ( function_exists( 'tenant' ) && tenant() ) {
             $entity = tenant();
-            $id     = $entity->id;
-        // } else {
-        //     $entity = User::on('mysql')->find( vendorId() );
-        //     $id     = $entity->id;
-        // }
+        } else {
+            $tenantId = $request->header( 'X-Tenant-ID' )
+                ?: $request->input( 'tenant_id' )
+                ?: $request->query( 'tenant_id' );
+            $entity = is_string( $tenantId ) && $tenantId !== ''
+                ? Tenant::on( 'mysql' )->find( $tenantId )
+                : User::on( 'mysql' )->find( vendorId() );
+        }
+
+        if ( ! $entity ) {
+            return responsejson( 'Tenant not found.', 'fail' );
+        }
+
+        $id = $entity->id;
 
         if ( $entity instanceof User ) {
             $hasSubscription = $entity->usersubscription;
         } else {
-            $hasSubscription = UserSubscription::on('mysql')->where( 'tenant_id', tenant()->id )->first();
+            $hasSubscription = UserSubscription::on( 'mysql' )->where( 'tenant_id', $entity->id )->first();
         }
         // if ( $hasSubscription ) {
         //     return responsejson( 'You have a subscription. You can not buy again.', 'fail' );
