@@ -28,13 +28,46 @@ class ProfileController extends Controller
 {
     public function TenantProfile()
     {
-        $user = User::where('id', Auth::user()->id)->first();
+        if ( ! function_exists( 'tenant' ) || ! tenant() ) {
+            return response()->json( [
+                'status'  => 403,
+                'message' => 'Tenant context is required.',
+            ], 403 );
+        }
 
-        $usersubscription = UserSubscription::on('mysql')
-        ->where('tenant_id', tenant()->id)
-        ->with('subscription:id,card_heading')->first();
+        // Tenant-domain: Auth user from tenant DB. Central portal: tenant row on mysql.
+        if ( Auth::check() ) {
+            $user = User::query()->where( 'id', Auth::id() )->first();
+        } else {
+            $tenant = tenant();
+            $user   = [
+                'id'         => $tenant->id,
+                'name'       => $tenant->owner_name ?: $tenant->company_name,
+                'email'      => $tenant->email,
+                'image'      => $tenant->image,
+                'phone'      => $tenant->phone,
+                'role_type'  => 'admin',
+                'company_name' => $tenant->company_name,
+                'owner_name'   => $tenant->owner_name,
+                'address'      => $tenant->address,
+                'type'         => $tenant->type,
+                'balance'      => $tenant->balance,
+            ];
+        }
 
-        $cmsSetting = CmsSetting::on('tenant')->first(['theme']);
+        $usersubscription = UserSubscription::on( 'mysql' )
+            ->where( 'tenant_id', tenant()->id )
+            ->with( 'subscription:id,card_heading' )
+            ->first();
+
+        $cmsSetting = null;
+        if ( config( 'database.default' ) === 'tenant' ) {
+            try {
+                $cmsSetting = CmsSetting::on( 'tenant' )->first( ['theme'] );
+            } catch ( \Throwable $e ) {
+                // Theme is optional when tenant CMS is unavailable.
+            }
+        }
 
         $usage = $this->tenantSegmentUsage( $usersubscription );
 
@@ -297,6 +330,18 @@ class ProfileController extends Controller
 
     public function TenantUpdateProfile(Request $request)
     {
+        if ( ! function_exists( 'tenant' ) || ! tenant() ) {
+            return response()->json( [
+                'status'  => 403,
+                'message' => 'Tenant context is required.',
+            ], 403 );
+        }
+
+        // Central portal: update tenants row on mysql (no tenant Auth user).
+        if ( ! Auth::check() ) {
+            return $this->updateCentralTenantProfile( $request );
+        }
+
         $validator =  Validator::make($request->all(), [
             'name' => 'required',
             'old_password' => 'nullable',
@@ -356,6 +401,89 @@ class ProfileController extends Controller
             'user' => $data,
             'tenant_type' => Tenant::on('mysql')->where('id', tenant()->id)->first()->type,
         ]);
+    }
+
+    /**
+     * Update central tenants.* (+ data.password) for portal sessions without tenant Auth.
+     */
+    private function updateCentralTenantProfile( Request $request )
+    {
+        $validator = Validator::make( $request->all(), [
+            'name'         => 'required|string|max:255',
+            'old_password' => 'nullable|string',
+            'new_password' => 'nullable|string',
+            'image'        => 'nullable|image|max:5120',
+        ] );
+
+        if ( $request->filled( 'old_password' ) ) {
+            $validator->addRules( [
+                'new_password' => 'required|min:8|max:32',
+            ] );
+        }
+
+        if ( $validator->fails() ) {
+            return response()->json( [
+                'status'  => 400,
+                'message' => $validator->messages(),
+            ] );
+        }
+
+        $tenant = Tenant::on( 'mysql' )->find( tenant()->id );
+        if ( ! $tenant ) {
+            return response()->json( [
+                'status'  => 404,
+                'message' => 'Tenant not found.',
+            ], 404 );
+        }
+
+        if ( $request->filled( 'old_password' ) ) {
+            if ( $request->input( 'new_password' ) === $request->input( 'old_password' ) ) {
+                return response()->json( [
+                    'status'  => 400,
+                    'message' => 'New Password and Old Password cannot be the same!',
+                ] );
+            }
+
+            $storedHash = data_get( $tenant->data, 'password' ) ?: $tenant->password;
+            if ( ! is_string( $storedHash ) || $storedHash === '' || ! Hash::check( $request->input( 'old_password' ), $storedHash ) ) {
+                return response()->json( [
+                    'status'  => 400,
+                    'message' => 'Old Password Not Match!',
+                ] );
+            }
+
+            $tenant->password = Hash::make( $request->input( 'new_password' ) );
+        }
+
+        $tenant->owner_name = $request->input( 'name' );
+
+        if ( $request->hasFile( 'image' ) ) {
+            if ( $tenant->image && File::exists( public_path( $tenant->image ) ) ) {
+                File::delete( public_path( $tenant->image ) );
+            }
+            $tenant->image = fileUpload( $request->file( 'image' ), 'uploads/vendor' );
+        }
+
+        $tenant->save();
+
+        return response()->json( [
+            'status'      => 200,
+            'message'     => 'Profile updated Sucessfully!',
+            'user'        => [
+                'id'           => $tenant->id,
+                'name'         => $tenant->owner_name ?: $tenant->company_name,
+                'email'        => $tenant->email,
+                'image'        => $tenant->image,
+                'phone'        => $tenant->phone,
+                'role_type'    => 'admin',
+                'company_name' => $tenant->company_name,
+                'owner_name'   => $tenant->owner_name,
+                'address'      => $tenant->address,
+                'type'         => $tenant->type,
+                'balance'      => $tenant->balance,
+            ],
+            'tenant_type' => $tenant->type,
+        ] );
     }
 
     public function shopInfo()
