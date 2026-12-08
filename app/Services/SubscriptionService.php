@@ -71,6 +71,34 @@ class SubscriptionService {
         return null;
     }
 
+    /**
+     * user_subscriptions.user_id is NOT NULL. Tenant portal buys have no Auth user,
+     * so fall back to acting id → auth → prior row → tenant owner id 1.
+     */
+    public static function resolveTenantSubscriptionUserId( Tenant $tenant, $actingUserId = null ): int {
+        if ( is_numeric( $actingUserId ) && (int) $actingUserId > 0 ) {
+            return (int) $actingUserId;
+        }
+
+        if ( Auth::check() && Auth::id() ) {
+            return (int) Auth::id();
+        }
+
+        $previous = UserSubscription::on( 'mysql' )
+            ->where( 'tenant_id', $tenant->id )
+            ->whereNotNull( 'user_id' )
+            ->where( 'user_id', '>', 0 )
+            ->latest( 'id' )
+            ->value( 'user_id' );
+
+        if ( is_numeric( $previous ) && (int) $previous > 0 ) {
+            return (int) $previous;
+        }
+
+        // Tenant owner/admin is created as the first user in the tenant DB.
+        return 1;
+    }
+
     static function store( $subscription, $entity, $totalamount = null, $coupon = null, $paymentmethod = null, $actingUserId = null ) {
         $trxid        = uniqid();
         $subscription = Subscription::on('mysql')->find( $subscription->id );
@@ -94,9 +122,11 @@ class SubscriptionService {
         }
 
         $userSubscription = new UserSubscription();
+        $userSubscription->setConnection( 'mysql' );
+
         if ( $entity instanceof Tenant ) {
             $userSubscription->tenant_id = $entity->id;
-            $userSubscription->user_id   = $actingUserId ?? ( Auth::check() ? Auth::id() : null );
+            $userSubscription->user_id   = self::resolveTenantSubscriptionUserId( $entity, $actingUserId );
         } elseif ( $entity instanceof User ) {
             $userSubscription->user_id   = $entity->id;
             $userSubscription->tenant_id = null;
@@ -137,7 +167,7 @@ class SubscriptionService {
             ? [
                 'entity_type' => 'tenant',
                 'tenant_id'   => $entity->id,
-                'user_id'     => $actingUserId ?? ( Auth::check() ? Auth::id() : null ),
+                'user_id'     => self::resolveTenantSubscriptionUserId( $entity, $actingUserId ),
             ]
             : [
                 'entity_type' => 'user',
