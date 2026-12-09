@@ -129,4 +129,73 @@ class Product extends Model {
     public function marketplaceSubcategory() {
         return $this->belongsTo( MPSubCategory::class, 'market_place_subcategory_id', 'id' );
     }
+
+    /**
+     * Decode products.request tab meta (shipping / digital / variants).
+     *
+     * @return array<string, mixed>
+     */
+    public function decodeTabMeta(): array
+    {
+        $raw = $this->getAttributes()['request'] ?? null;
+        if ( $raw === null || $raw === '' || $raw === 0 || $raw === '0' ) {
+            return [];
+        }
+
+        if ( is_array( $raw ) ) {
+            return $raw;
+        }
+
+        $decoded = json_decode( (string) $raw, true );
+
+        return is_array( $decoded ) ? $decoded : [];
+    }
+
+    /**
+     * Missing flag defaults to physical (legacy products).
+     */
+    public function isPhysicalProduct(): bool
+    {
+        $shipping = $this->decodeTabMeta()['shipping'] ?? null;
+        if ( ! is_array( $shipping ) || ! array_key_exists( 'is_physical_product', $shipping ) ) {
+            return true;
+        }
+
+        return in_array( (string) $shipping['is_physical_product'], ['1', 'true'], true );
+    }
+
+    /**
+     * @return array{delivery_type: ?string, link: ?string, file: ?string}
+     */
+    public function digitalDeliveryMeta(): array
+    {
+        $digital = $this->decodeTabMeta()['digital'] ?? [];
+        if ( ! is_array( $digital ) ) {
+            $digital = [];
+        }
+
+        $type = $digital['delivery_type'] ?? null;
+
+        return [
+            'delivery_type' => in_array( (string) $type, ['link', 'file'], true ) ? (string) $type : null,
+            'link'          => isset( $digital['link'] ) && $digital['link'] !== '' ? (string) $digital['link'] : null,
+            'file'          => isset( $digital['file'] ) && $digital['file'] !== '' ? (string) $digital['file'] : null,
+        ];
+    }
+
+    /**
+     * Public storefront flags only — never expose download link/file here.
+     */
+    public function attachStorefrontFulfillmentMeta(): void
+    {
+        $isPhysical = $this->isPhysicalProduct();
+        $digital    = $this->digitalDeliveryMeta();
+
+        $this->setAttribute( 'is_physical_product', $isPhysical ? 1 : 0 );
+        $this->setAttribute(
+            'digital_delivery_type',
+            $isPhysical ? null : ( $digital['delivery_type'] ?? null )
+        );
+        $this->makeHidden( ['request'] );
+    }
 }

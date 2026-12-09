@@ -12,9 +12,10 @@ class OrderDetails extends Model {
     protected $guarded = [];
 
     protected $casts = [
-        'variant_options' => 'array',
-        'rate'            => 'decimal:2',
-        'sub_total'       => 'decimal:2',
+        'variant_options'  => 'array',
+        'digital_delivery' => 'array',
+        'rate'             => 'decimal:2',
+        'sub_total'        => 'decimal:2',
     ];
 
     public function product() {

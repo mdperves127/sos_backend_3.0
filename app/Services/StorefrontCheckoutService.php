@@ -157,15 +157,6 @@ class StorefrontCheckoutService
             (array) $request->input( 'form_data', [] )
         );
         $formData = (array) $request->input( 'form_data', [] );
-        $delivery = self::resolveDelivery( (array) $request->input( 'delivery', [] ) );
-        if ( isset( $delivery['error'] ) ) {
-            return response()->json( [
-                'success' => false,
-                'status'  => 422,
-                'message' => 'Validation failed',
-                'errors'  => ['delivery.id' => [$delivery['error']]],
-            ], 422 );
-        }
 
         if ( is_array( $trustedLines ) && $trustedLines !== [] ) {
             $lines   = [];
@@ -197,6 +188,11 @@ class StorefrontCheckoutService
                 if ( $stockError ) {
                     $errors["items.$index.qty"] = [$stockError];
                     continue;
+                }
+
+                // Refresh digital snapshot from live product when completing payment.
+                if ( ! isset( $line['is_physical_product'] ) || ! array_key_exists( 'digital_delivery', $line ) ) {
+                    $line = array_merge( $line, self::fulfillmentSnapshotFromProduct( $product ) );
                 }
 
                 if ( ! empty( $line['cart_id'] ) ) {
@@ -234,8 +230,38 @@ class StorefrontCheckoutService
             $cartIds = $resolvedLines['cart_ids'] ?? [];
         }
 
+        $digitalOnly = self::linesAreDigitalOnly( $lines );
+        $delivery    = $digitalOnly
+            ? [
+                'id'     => 0,
+                'area'   => 'Digital',
+                'charge' => 0.0,
+            ]
+            : self::resolveDelivery( (array) $request->input( 'delivery', [] ) );
+
+        if ( isset( $delivery['error'] ) ) {
+            return response()->json( [
+                'success' => false,
+                'status'  => 422,
+                'message' => 'Validation failed',
+                'errors'  => ['delivery.id' => [$delivery['error']]],
+            ], 422 );
+        }
+
+        $contactErrors = $digitalOnly
+            ? self::validateDigitalCustomer( $customer, $formData )
+            : self::validatePhysicalCustomer( $customer, $formData );
+        if ( $contactErrors !== [] ) {
+            return response()->json( [
+                'success' => false,
+                'status'  => 422,
+                'message' => 'Validation failed',
+                'errors'  => $contactErrors,
+            ], 422 );
+        }
+
         $subtotal = round( collect( $lines )->sum( 'line_total' ), 2 );
-        $shipping = (float) $delivery['charge'];
+        $shipping = $digitalOnly ? 0.0 : (float) $delivery['charge'];
 
         $couponInput = (array) $request->input( 'coupon', [] );
         $couponCode  = $couponInput['code'] ?? $request->input( 'coupon_code' );
@@ -271,6 +297,7 @@ class StorefrontCheckoutService
             'customer'           => $customer,
             'form_data'          => $formData,
             'delivery'           => $delivery,
+            'digital_only'       => $digitalOnly,
             'lines'              => $lines,
             'cart_ids'           => $cartIds,
             'subtotal'           => $subtotal,
@@ -307,6 +334,7 @@ class StorefrontCheckoutService
         $couponCtx        = $prepared['coupon_ctx'];
         $merchantTenantId = $prepared['merchant_tenant_id'];
         $cartIds          = $prepared['cart_ids'] ?? [];
+        $digitalOnly      = (bool) ( $prepared['digital_only'] ?? false );
         $resolvedUserId   = $userId ?? $prepared['user_id'] ?? ( $isGuest ? null : auth()->id() );
 
         try {
@@ -325,7 +353,8 @@ class StorefrontCheckoutService
                 $isGuest,
                 $merchantTenantId,
                 $paidOnline,
-                $resolvedUserId
+                $resolvedUserId,
+                $digitalOnly
             ) {
                 $groups          = collect( $lines )->groupBy( 'product_id' );
                 $savedOrders     = [];
@@ -367,7 +396,10 @@ class StorefrontCheckoutService
                     $order->email           = self::nullableEmail(
                         $customer['email'] ?? ( $formData['values']['email'] ?? null )
                     );
-                    $order->address         = $customer['address'] ?? ( $formData['values']['address'] ?? null );
+                    $rawAddress = self::nullableString(
+                        $customer['address'] ?? ( $formData['values']['address'] ?? null )
+                    );
+                    $order->address         = $rawAddress ?: ( $digitalOnly ? 'Digital delivery' : '' );
                     $order->additional_note = $customer['notes'] ?? ( $formData['values']['notes'] ?? null );
                     $order->city            = self::nullableString(
                         $customer['city'] ?? ( $formData['values']['city'] ?? null )
@@ -398,8 +430,8 @@ class StorefrontCheckoutService
                     $order->category_id     = $product->category_id;
                     $order->qty             = $groupQty;
                     $order->delivery_charge = $groupShipping;
-                    $order->delivery_area   = $delivery['area'] ?? null;
-                    $order->delivery_id     = $delivery['id'] ?? null;
+                    $order->delivery_area   = $delivery['area'] ?? ( $digitalOnly ? 'Digital' : null );
+                    $order->delivery_id     = (string) ( $delivery['id'] ?? 0 );
                     // sale_discount is NOT NULL in tenant DB — always persist a number.
                     $order->sale_discount = $groupDiscount > 0 ? $groupDiscount : 0;
                     if ( $groupDiscount > 0 ) {
@@ -707,8 +739,8 @@ class StorefrontCheckoutService
     {
         $validator = Validator::make( $request->all(), [
             'payment_type'              => ['required', 'string'],
-            'delivery'                  => ['required', 'array'],
-            'delivery.id'               => ['required'],
+            'delivery'                  => ['nullable', 'array'],
+            'delivery.id'               => ['nullable'],
             'totals'                    => ['nullable', 'array'],
             'coupon'                    => ['nullable', 'array'],
             'items'                     => ['required', 'array', 'min:1'],
@@ -737,7 +769,11 @@ class StorefrontCheckoutService
                 continue;
             }
 
+            // Delivery address is optional for digital-only carts (enforced later by line type).
             $required = filter_var( $field['required'] ?? false, FILTER_VALIDATE_BOOLEAN );
+            if ( $required && $id === 'address' ) {
+                $required = false;
+            }
             $value    = $values[$id] ?? null;
             $label    = $field['label'] ?? $id;
 
@@ -1007,6 +1043,10 @@ class StorefrontCheckoutService
         int $qty,
         string|int|null $merchantTenantId = null
     ): ?string {
+        if ( self::productIsPhysical( $product ) === false ) {
+            return null;
+        }
+
         if ( $variantId ) {
             $variant = self::findVariant( (int) $product->id, $variantId, $merchantTenantId );
             if ( ! $variant ) {
@@ -1110,6 +1150,8 @@ class StorefrontCheckoutService
             }
         }
 
+        $fulfillment = self::fulfillmentSnapshotFromProduct( $product );
+
         return [
             'line_key'         => $item['line_key'] ?? ( ( $cartId ?: $product->id ) . '-' . ( $cartDetailId ?: $variantId ?: '0' ) ),
             'cart_id'          => $cartId,
@@ -1127,6 +1169,8 @@ class StorefrontCheckoutService
             'size'             => $item['size'] ?? null,
             'unit_id'          => ProductVariantService::normalizeNullableId( $item['unit_id'] ?? null ),
             'variant_options'  => array_values( (array) $options ),
+            'is_physical_product' => $fulfillment['is_physical_product'],
+            'digital_delivery'    => $fulfillment['digital_delivery'],
         ];
     }
 
@@ -1161,12 +1205,22 @@ class StorefrontCheckoutService
         if ( Schema::connection( $connectionName )->hasColumn( 'order_details', 'image' ) ) {
             $detail->image = $line['image'];
         }
+        if ( Schema::connection( $connectionName )->hasColumn( 'order_details', 'digital_delivery' ) ) {
+            $digital = $line['digital_delivery'] ?? null;
+            if ( is_array( $digital ) && ( $digital['delivery_type'] ?? null ) ) {
+                $detail->digital_delivery = $digital;
+            }
+        }
 
         $detail->save();
     }
 
     private static function decrementLineStock( string $connectionName, Product $product, array $line ): void
     {
+        if ( self::productIsPhysical( $product ) === false ) {
+            return;
+        }
+
         $qty = (int) $line['qty'];
         if ( $qty <= 0 ) {
             return;
@@ -1185,6 +1239,114 @@ class StorefrontCheckoutService
             $variantId,
             $vendorId
         );
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $lines
+     */
+    private static function linesAreDigitalOnly( array $lines ): bool
+    {
+        if ( $lines === [] ) {
+            return false;
+        }
+
+        foreach ( $lines as $line ) {
+            if ( (int) ( $line['is_physical_product'] ?? 1 ) === 1 ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @return array{is_physical_product: int, digital_delivery: ?array<string, mixed>}
+     */
+    private static function fulfillmentSnapshotFromProduct( object $product ): array
+    {
+        $isPhysical = self::productIsPhysical( $product );
+        $digital    = null;
+
+        if ( ! $isPhysical && method_exists( $product, 'digitalDeliveryMeta' ) ) {
+            $meta = $product->digitalDeliveryMeta();
+            if ( ( $meta['delivery_type'] ?? null ) ) {
+                $digital = [
+                    'delivery_type' => $meta['delivery_type'],
+                    'link'          => $meta['link'] ?? null,
+                    'file'          => $meta['file'] ?? null,
+                ];
+            }
+        }
+
+        return [
+            'is_physical_product' => $isPhysical ? 1 : 0,
+            'digital_delivery'    => $digital,
+        ];
+    }
+
+    private static function productIsPhysical( object $product ): bool
+    {
+        if ( method_exists( $product, 'isPhysicalProduct' ) ) {
+            return (bool) $product->isPhysicalProduct();
+        }
+
+        return true;
+    }
+
+    /**
+     * Digital carts need a reachable contact (email or phone). Address optional.
+     *
+     * @param  array<string, mixed>  $customer
+     * @param  array<string, mixed>  $formData
+     * @return array<string, array<int, string>>
+     */
+    private static function validateDigitalCustomer( array $customer, array $formData ): array
+    {
+        $values = (array) ( $formData['values'] ?? [] );
+        $email  = self::nullableString( $customer['email'] ?? ( $values['email'] ?? null ) );
+        $phone  = self::nullableString( $customer['phone'] ?? ( $values['phone'] ?? null ) );
+        $name   = self::nullableString( $customer['name'] ?? ( $values['name'] ?? null ) );
+
+        $errors = [];
+        if ( ! $name ) {
+            $errors['customer.name'] = ['Name is required'];
+        }
+        if ( ! $email && ! $phone ) {
+            $errors['customer.email'] = ['Email or phone is required for digital delivery'];
+        }
+        if ( $email && ! filter_var( $email, FILTER_VALIDATE_EMAIL ) ) {
+            $errors['customer.email'] = ['Email must be a valid email'];
+        }
+
+        return $errors;
+    }
+
+    /**
+     * Physical carts still need a delivery address.
+     *
+     * @param  array<string, mixed>  $customer
+     * @param  array<string, mixed>  $formData
+     * @return array<string, array<int, string>>
+     */
+    private static function validatePhysicalCustomer( array $customer, array $formData ): array
+    {
+        $values  = (array) ( $formData['values'] ?? [] );
+        $name    = self::nullableString( $customer['name'] ?? ( $values['name'] ?? null ) );
+        $phone   = self::nullableString( $customer['phone'] ?? ( $values['phone'] ?? null ) );
+        $address = self::nullableString( $customer['address'] ?? ( $values['address'] ?? null ) );
+
+        $errors = [];
+        if ( ! $name ) {
+            $errors['customer.name'] = ['Name is required'];
+        }
+        if ( ! $phone ) {
+            $errors['customer.phone'] = ['Phone is required'];
+        }
+        if ( ! $address || strlen( $address ) < 5 ) {
+            $errors['customer.address'] = ['Delivery address is required'];
+        }
+
+        return $errors;
     }
 
     private static function resolveMerchantTenantId( Request $request, array $lines ): string|int

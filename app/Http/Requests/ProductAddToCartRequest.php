@@ -81,6 +81,11 @@ class ProductAddToCartRequest extends FormRequest {
                         return;
                     }
 
+                    // Digital products are delivered by link/file — no warehouse stock gate.
+                    if ( method_exists( $getproduct, 'isPhysicalProduct' ) && ! $getproduct->isPhysicalProduct() ) {
+                        return;
+                    }
+
                     $variantId = null;
                     if ( preg_match( '/^cartItems\.(\d+)\.qty$/', $attribute, $matches ) ) {
                         $item      = $this->input( 'cartItems.' . $matches[1] );

@@ -1046,8 +1046,12 @@ class MerchantFrontendController extends Controller
             $this->resolveStorefrontVariantAttributes( $product, $meta['variant_attributes'] ?? [] )
         );
 
-        // Keep raw tab JSON out of the public product payload.
-        $product->makeHidden( ['request'] );
+        // Physical/digital flags for PDP + cart (download secrets stay hidden).
+        if ( method_exists( $product, 'attachStorefrontFulfillmentMeta' ) ) {
+            $product->attachStorefrontFulfillmentMeta();
+        } else {
+            $product->makeHidden( ['request'] );
+        }
     }
 
     /**

@@ -717,6 +717,11 @@ class CartController extends Controller
 
             if ( $product ) {
                 $product->setAttribute( 'has_variants', $variantsJson !== [] ? 1 : 0 );
+                if ( method_exists( $product, 'attachStorefrontFulfillmentMeta' ) ) {
+                    $product->attachStorefrontFulfillmentMeta();
+                } else {
+                    $product->makeHidden( ['request'] );
+                }
             }
 
             $fallback = $product ? ProductVariantService::productFallbackPrice( $product ) : 0.0;
