@@ -41,6 +41,8 @@ class ProductTabController extends Controller
             'meta_title'           => 'nullable|string|max:255',
             'meta_description'     => 'nullable|string',
             'meta_keyword'         => 'nullable|array',
+            'is_physical_product'  => ['nullable', Rule::in( ['0', '1', 0, 1, true, false] )],
+            'warehouse_id'         => ['nullable', 'integer', 'min:1'],
             'image'                => ['nullable'],
             'images'               => ['nullable', 'array', 'max:8'],
             'images.*'             => ['nullable'],
@@ -67,6 +69,22 @@ class ProductTabController extends Controller
             ], 400 );
         }
 
+        $isPhysical  = $this->isPhysicalProductRequest( $request );
+        $warehouseId = null;
+
+        if ( $isPhysical ) {
+            $warehouseId = $this->resolveWarehouseId( $request->input( 'warehouse_id' ) );
+            if ( ! $warehouseId ) {
+                return response()->json( [
+                    'status'  => 400,
+                    'message' => 'Please create a warehouse before adding products.',
+                    'errors'  => [
+                        'warehouse_id' => ['Warehouse is required for physical products.'],
+                    ],
+                ], 400 );
+            }
+        }
+
         $product                      = new Product();
         $product->name                = $request->name;
         $product->slug                = slugCreate( Product::class, $request->name );
@@ -81,7 +99,7 @@ class ProductTabController extends Controller
         $product->meta_keyword        = $request->meta_keyword;
         $product->user_id             = Auth::id();
         $product->vendor_id           = vendorId();
-        $product->warehouse_id        = $request->input( 'warehouse_id' ) ?: Warehouse::query()->value( 'id' );
+        $product->warehouse_id        = $warehouseId;
         $product->supplier_id         = $request->input( 'supplier_id' ) ?: null;
         $product->status              = Status::Active->value;
         $product->selling_price       = 0;
@@ -103,6 +121,21 @@ class ProductTabController extends Controller
         if ( $mainImage ) {
             $product->image = $mainImage;
         }
+
+        // Persist physical/digital flag early so later tabs stay consistent.
+        $meta = $this->getTabMeta( $product );
+        $meta['shipping'] = array_merge( [
+            'is_physical_product' => $isPhysical ? 1 : 0,
+            'package_type_id'     => null,
+            'length'              => null,
+            'width'               => null,
+            'height'              => null,
+            'dimension_unit'      => 'in',
+            'weight'              => null,
+            'weight_unit'         => 'lb',
+        ], is_array( $meta['shipping'] ?? null ) ? $meta['shipping'] : [] );
+        $meta['shipping']['is_physical_product'] = $isPhysical ? 1 : 0;
+        $this->putTabMeta( $product, $meta );
 
         $product->save();
 
@@ -368,6 +401,23 @@ class ProductTabController extends Controller
                 'weight_unit'         => 'lb',
             ];
 
+        // Digital products do not use inventory warehouses.
+        if ( ! $isPhysical ) {
+            $product->warehouse_id = null;
+        } elseif ( ! $product->warehouse_id ) {
+            $warehouseId = $this->resolveWarehouseId( $request->input( 'warehouse_id' ) );
+            if ( ! $warehouseId ) {
+                return response()->json( [
+                    'status'  => 400,
+                    'message' => 'Please create a warehouse before saving a physical product.',
+                    'errors'  => [
+                        'warehouse_id' => ['Warehouse is required for physical products.'],
+                    ],
+                ], 400 );
+            }
+            $product->warehouse_id = $warehouseId;
+        }
+
         $meta = $this->getTabMeta( $product );
         $meta['shipping'] = $shipping;
         $this->putTabMeta( $product, $meta );
@@ -547,6 +597,59 @@ class ProductTabController extends Controller
 
         // Do not leak raw meta JSON blob in edit payload.
         $product->makeHidden( ['request'] );
+    }
+
+    /**
+     * Physical when is_physical_product is 1/true.
+     * Missing flag defaults to physical (warehouse required).
+     */
+    private function isPhysicalProductRequest( Request $request ): bool
+    {
+        if ( ! $request->exists( 'is_physical_product' ) ) {
+            return true;
+        }
+
+        return in_array( (string) $request->input( 'is_physical_product' ), ['1', 'true'], true );
+    }
+
+    /**
+     * Prefer request warehouse, else vendor's first warehouse, else create Main Warehouse.
+     */
+    private function resolveWarehouseId( $requestedId = null ): ?int
+    {
+        $vendorId = vendorId();
+
+        if ( is_numeric( $requestedId ) && (int) $requestedId > 0 ) {
+            $existing = Warehouse::query()
+                ->where( 'id', (int) $requestedId )
+                ->when( $vendorId, fn ( $q ) => $q->where( 'vendor_id', $vendorId ) )
+                ->value( 'id' );
+
+            if ( $existing ) {
+                return (int) $existing;
+            }
+        }
+
+        $fallback = Warehouse::query()
+            ->when( $vendorId, fn ( $q ) => $q->where( 'vendor_id', $vendorId ) )
+            ->orderBy( 'id' )
+            ->value( 'id' );
+
+        if ( $fallback ) {
+            return (int) $fallback;
+        }
+
+        // New tenants often have no warehouse yet — create a default one.
+        $warehouse = Warehouse::create( [
+            'user_id'     => Auth::id() ?: $vendorId,
+            'vendor_id'   => $vendorId,
+            'name'        => 'Main Warehouse',
+            'slug'        => 'main-warehouse',
+            'description' => 'Default warehouse',
+            'status'      => 'active',
+        ] );
+
+        return $warehouse?->id ? (int) $warehouse->id : null;
     }
 
     private function findOwnedProduct( $id ): ?Product
