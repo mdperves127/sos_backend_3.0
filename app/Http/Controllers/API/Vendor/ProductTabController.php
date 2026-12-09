@@ -362,17 +362,31 @@ class ProductTabController extends Controller
             return $this->notFound();
         }
 
-        $isPhysical = in_array( (string) $request->input( 'is_physical_product', '0' ), ['1', 'true'], true );
+        $isPhysical  = in_array( (string) $request->input( 'is_physical_product', '0' ), ['1', 'true'], true );
+        $digitalType = $request->input( 'digital_delivery_type' );
 
         $validator = Validator::make( $request->all(), [
-            'is_physical_product' => ['required', Rule::in( ['0', '1', 0, 1, true, false] )],
-            'package_type_id'     => [$isPhysical ? 'required' : 'nullable'],
-            'length'              => [$isPhysical ? 'required' : 'nullable', 'numeric', 'min:0'],
-            'width'               => [$isPhysical ? 'required' : 'nullable', 'numeric', 'min:0'],
-            'height'              => [$isPhysical ? 'required' : 'nullable', 'numeric', 'min:0'],
-            'dimension_unit'      => [$isPhysical ? 'required' : 'nullable', Rule::in( ['in', 'cm', 'mm', 'm', 'ft'] )],
-            'weight'              => [$isPhysical ? 'required' : 'nullable', 'numeric', 'min:0'],
-            'weight_unit'         => [$isPhysical ? 'required' : 'nullable', Rule::in( ['lb', 'kg', 'g', 'oz'] )],
+            'is_physical_product'   => ['required', Rule::in( ['0', '1', 0, 1, true, false] )],
+            'package_type_id'       => [$isPhysical ? 'required' : 'nullable'],
+            'length'                => [$isPhysical ? 'required' : 'nullable', 'numeric', 'min:0'],
+            'width'                 => [$isPhysical ? 'required' : 'nullable', 'numeric', 'min:0'],
+            'height'                => [$isPhysical ? 'required' : 'nullable', 'numeric', 'min:0'],
+            'dimension_unit'        => [$isPhysical ? 'required' : 'nullable', Rule::in( ['in', 'cm', 'mm', 'm', 'ft'] )],
+            'weight'                => [$isPhysical ? 'required' : 'nullable', 'numeric', 'min:0'],
+            'weight_unit'           => [$isPhysical ? 'required' : 'nullable', Rule::in( ['lb', 'kg', 'g', 'oz'] )],
+            'digital_delivery_type' => [$isPhysical ? 'nullable' : 'required', Rule::in( ['link', 'file'] )],
+            'digital_link'          => [
+                Rule::requiredIf( fn () => ! $isPhysical && (string) $digitalType === 'link' ),
+                'nullable',
+                'url',
+                'max:2048',
+            ],
+            'digital_file'          => [
+                Rule::requiredIf( fn () => ! $isPhysical && (string) $digitalType === 'file' ),
+                'nullable',
+                'string',
+                'max:2048',
+            ],
         ] );
 
         if ( $validator->fails() ) {
@@ -420,6 +434,22 @@ class ProductTabController extends Controller
 
         $meta = $this->getTabMeta( $product );
         $meta['shipping'] = $shipping;
+
+        if ( $isPhysical ) {
+            $meta['digital'] = [
+                'delivery_type' => null,
+                'link'          => null,
+                'file'          => null,
+            ];
+        } else {
+            $type = (string) $digitalType;
+            $meta['digital'] = [
+                'delivery_type' => in_array( $type, ['link', 'file'], true ) ? $type : null,
+                'link'          => $type === 'link' ? (string) $request->input( 'digital_link', '' ) : null,
+                'file'          => $type === 'file' ? (string) $request->input( 'digital_file', '' ) : null,
+            ];
+        }
+
         $this->putTabMeta( $product, $meta );
         $product->save();
 
@@ -594,6 +624,17 @@ class ProductTabController extends Controller
 
         $product->setAttribute( 'has_variants', (int) ( $meta['has_variants'] ?? ( is_array( $product->variants ) && $product->variants !== [] ? 1 : 0 ) ) );
         $product->setAttribute( 'variant_attributes', array_values( (array) ( $meta['variant_attributes'] ?? [] ) ) );
+
+        $digital = array_merge( [
+            'delivery_type' => null,
+            'link'          => null,
+            'file'          => null,
+        ], is_array( $meta['digital'] ?? null ) ? $meta['digital'] : [] );
+
+        $product->setAttribute( 'digital', $digital );
+        $product->setAttribute( 'digital_delivery_type', $digital['delivery_type'] ?? null );
+        $product->setAttribute( 'digital_link', $digital['link'] ?? null );
+        $product->setAttribute( 'digital_file', $digital['file'] ?? null );
 
         // Do not leak raw meta JSON blob in edit payload.
         $product->makeHidden( ['request'] );
