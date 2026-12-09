@@ -55,6 +55,8 @@ class CartController extends Controller
             }
         }
 
+        $isPhysicalProduct = Product::isPhysicalProductFrom( $getproduct );
+
         if ( $isPreOrder ) {
             try {
                 ProductPreOrderService::assertSlotsAvailable( $getproduct, (int) $totalqty, $merchantConnection );
@@ -62,7 +64,10 @@ class CartController extends Controller
                 $msg = collect( $e->errors() )->flatten()->first() ?: 'Pre-order not available';
                 return responsejson( $msg, 'fail' );
             }
-        } elseif ( request( 'purchase_type' ) == 'single' || ( request( 'purchase_type' ) == 'bulk' && $getproduct->is_connect_bulk_single == 1 ) ) {
+        } elseif (
+            $isPhysicalProduct
+            && ( request( 'purchase_type' ) == 'single' || ( request( 'purchase_type' ) == 'bulk' && $getproduct->is_connect_bulk_single == 1 ) )
+        ) {
             if ( (int) $getproduct->qty < $totalqty ) {
                 return responsejson( 'Quantity not available', 'fail' );
             }
@@ -485,7 +490,10 @@ class CartController extends Controller
                 $msg = collect( $e->errors() )->flatten()->first() ?: 'Pre-order not available';
                 return responsejson( $msg, 'fail' );
             }
-        } elseif ( $cart->purchase_type === 'single' || ( $cart->purchase_type === 'bulk' && $product->is_connect_bulk_single == 1 ) ) {
+        } elseif (
+            Product::isPhysicalProductFrom( $product )
+            && ( $cart->purchase_type === 'single' || ( $cart->purchase_type === 'bulk' && $product->is_connect_bulk_single == 1 ) )
+        ) {
             if ( (int) $product->qty < $totalqty ) {
                 return responsejson( 'Quantity not available', 'fail' );
             }

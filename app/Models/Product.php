@@ -131,13 +131,22 @@ class Product extends Model {
     }
 
     /**
-     * Decode products.request tab meta (shipping / digital / variants).
+     * Decode products.request tab meta from Eloquent, stdClass (cross-tenant), or array.
      *
      * @return array<string, mixed>
      */
-    public function decodeTabMeta(): array
+    public static function tabMetaFrom( mixed $product ): array
     {
-        $raw = $this->getAttributes()['request'] ?? null;
+        if ( $product instanceof self ) {
+            $raw = $product->getAttributes()['request'] ?? null;
+        } elseif ( is_array( $product ) ) {
+            $raw = $product['request'] ?? null;
+        } elseif ( is_object( $product ) ) {
+            $raw = $product->request ?? null;
+        } else {
+            $raw = null;
+        }
+
         if ( $raw === null || $raw === '' || $raw === 0 || $raw === '0' ) {
             return [];
         }
@@ -153,23 +162,41 @@ class Product extends Model {
 
     /**
      * Missing flag defaults to physical (legacy products).
+     * Works with Product models and CrossTenantQueryService stdClass rows.
      */
-    public function isPhysicalProduct(): bool
+    public static function isPhysicalProductFrom( mixed $product ): bool
     {
-        $shipping = $this->decodeTabMeta()['shipping'] ?? null;
-        if ( ! is_array( $shipping ) || ! array_key_exists( 'is_physical_product', $shipping ) ) {
-            return true;
+        $meta     = self::tabMetaFrom( $product );
+        $shipping = $meta['shipping'] ?? null;
+
+        if ( is_array( $shipping ) && array_key_exists( 'is_physical_product', $shipping ) ) {
+            return in_array( (string) $shipping['is_physical_product'], ['1', 'true'], true );
         }
 
-        return in_array( (string) $shipping['is_physical_product'], ['1', 'true'], true );
+        // Fallback: digital delivery meta means non-physical.
+        $digital = is_array( $meta['digital'] ?? null ) ? $meta['digital'] : [];
+        $type    = $digital['delivery_type'] ?? null;
+        if ( in_array( (string) $type, ['link', 'file'], true ) ) {
+            return false;
+        }
+
+        // Flat attribute if already attached (storefront payloads).
+        if ( is_object( $product ) && isset( $product->is_physical_product ) ) {
+            return in_array( (string) $product->is_physical_product, ['1', 'true'], true );
+        }
+        if ( is_array( $product ) && array_key_exists( 'is_physical_product', $product ) ) {
+            return in_array( (string) $product['is_physical_product'], ['1', 'true'], true );
+        }
+
+        return true;
     }
 
     /**
      * @return array{delivery_type: ?string, link: ?string, file: ?string}
      */
-    public function digitalDeliveryMeta(): array
+    public static function digitalDeliveryMetaFrom( mixed $product ): array
     {
-        $digital = $this->decodeTabMeta()['digital'] ?? [];
+        $digital = self::tabMetaFrom( $product )['digital'] ?? [];
         if ( ! is_array( $digital ) ) {
             $digital = [];
         }
@@ -181,6 +208,32 @@ class Product extends Model {
             'link'          => isset( $digital['link'] ) && $digital['link'] !== '' ? (string) $digital['link'] : null,
             'file'          => isset( $digital['file'] ) && $digital['file'] !== '' ? (string) $digital['file'] : null,
         ];
+    }
+
+    /**
+     * Decode products.request tab meta (shipping / digital / variants).
+     *
+     * @return array<string, mixed>
+     */
+    public function decodeTabMeta(): array
+    {
+        return self::tabMetaFrom( $this );
+    }
+
+    /**
+     * Missing flag defaults to physical (legacy products).
+     */
+    public function isPhysicalProduct(): bool
+    {
+        return self::isPhysicalProductFrom( $this );
+    }
+
+    /**
+     * @return array{delivery_type: ?string, link: ?string, file: ?string}
+     */
+    public function digitalDeliveryMeta(): array
+    {
+        return self::digitalDeliveryMetaFrom( $this );
     }
 
     /**

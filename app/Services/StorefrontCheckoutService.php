@@ -1267,8 +1267,8 @@ class StorefrontCheckoutService
         $isPhysical = self::productIsPhysical( $product );
         $digital    = null;
 
-        if ( ! $isPhysical && method_exists( $product, 'digitalDeliveryMeta' ) ) {
-            $meta = $product->digitalDeliveryMeta();
+        if ( ! $isPhysical ) {
+            $meta = Product::digitalDeliveryMetaFrom( $product );
             if ( ( $meta['delivery_type'] ?? null ) ) {
                 $digital = [
                     'delivery_type' => $meta['delivery_type'],
@@ -1286,11 +1286,7 @@ class StorefrontCheckoutService
 
     private static function productIsPhysical( object $product ): bool
     {
-        if ( method_exists( $product, 'isPhysicalProduct' ) ) {
-            return (bool) $product->isPhysicalProduct();
-        }
-
-        return true;
+        return Product::isPhysicalProductFrom( $product );
     }
 
     /**

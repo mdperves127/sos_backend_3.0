@@ -82,7 +82,8 @@ class ProductAddToCartRequest extends FormRequest {
                     }
 
                     // Digital products are delivered by link/file — no warehouse stock gate.
-                    if ( method_exists( $getproduct, 'isPhysicalProduct' ) && ! $getproduct->isPhysicalProduct() ) {
+                    // Cross-tenant cart loads stdClass rows, so use Product::isPhysicalProductFrom().
+                    if ( ! Product::isPhysicalProductFrom( $getproduct ) ) {
                         return;
                     }
 
