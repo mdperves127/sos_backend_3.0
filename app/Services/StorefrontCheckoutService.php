@@ -61,6 +61,18 @@ class StorefrontCheckoutService
             return $prepared;
         }
 
+        // Digital products require online payment — COD cannot deliver a download.
+        if ( ( $prepared['digital_only'] ?? false ) && $paymentType === 'COD' ) {
+            return response()->json( [
+                'success' => false,
+                'status'  => 422,
+                'message' => 'Validation failed',
+                'errors'  => [
+                    'payment_type' => ['Cash on Delivery is not available for digital products. Please pay online.'],
+                ],
+            ], 422 );
+        }
+
         // Online gateways: validate + reserve PaymentStore, redirect — order is created after success.
         if ( in_array( $paymentType, ['EPS', 'UDDOKTAPAY'], true ) ) {
             return self::initiateGatewayCheckout( $prepared, $paymentType, $isGuest );
