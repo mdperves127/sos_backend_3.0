@@ -585,10 +585,10 @@ class ProductStatusController extends Controller {
 
 
         $dropshipper = tenant();
-        if ( ! DropshipperAccessService::isEligibleDropshipper( $dropshipper ) ) {
+        if ( $denied = DropshipperAccessService::dropshipperIneligibilityReason( $dropshipper ) ) {
             return response()->json( [
                 'status'  => 403,
-                'message' => 'Only approved dropshipper accounts can request products.',
+                'message' => $denied,
             ], 403 );
         }
 

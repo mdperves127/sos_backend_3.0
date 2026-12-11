@@ -41,15 +41,75 @@ class DropshipperAccessService {
 
     /**
      * Dropshipper tenant that can receive assignments / private products.
+     * Reads type/status from the central tenants columns (not VirtualColumn `data` overlay).
      */
     public static function isEligibleDropshipper( ?Tenant $tenant ): bool {
-        if ( ! $tenant || $tenant->type !== 'dropshipper' ) {
-            return false;
+        return self::dropshipperIneligibilityReason( $tenant ) === null;
+    }
+
+    /**
+     * Null when eligible; otherwise a user-facing denial message.
+     */
+    public static function dropshipperIneligibilityReason( ?Tenant $tenant ): ?string {
+        if ( ! $tenant || ! $tenant->getTenantKey() ) {
+            return 'Tenant context is required.';
         }
 
-        $status = $tenant->getAttribute( 'status' );
+        [ $type, $status ] = self::centralTenantTypeAndStatus( (string) $tenant->getTenantKey() );
 
-        return $status === null || $status === 'active';
+        if ( $type !== 'dropshipper' ) {
+            return 'Only dropshipper accounts can request products.';
+        }
+
+        // Registration defaults to pending until admin sets active.
+        if ( $status === 'pending' ) {
+            return 'Your dropshipper account is pending admin approval.';
+        }
+
+        if ( $status === 'blocked' ) {
+            return 'Your dropshipper account is blocked. Please contact admin.';
+        }
+
+        if ( $status !== null && $status !== '' && $status !== 'active' ) {
+            return 'Only approved dropshipper accounts can request products.';
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array{0: ?string, 1: ?string} [type, status]
+     */
+    public static function centralTenantTypeAndStatus( string $tenantId ): array {
+        $row = DB::connection( 'mysql' )
+            ->table( 'tenants' )
+            ->where( 'id', $tenantId )
+            ->first( ['type', 'status', 'data'] );
+
+        if ( ! $row ) {
+            return [null, null];
+        }
+
+        $data = [];
+        if ( is_string( $row->data ) && $row->data !== '' ) {
+            $decoded = json_decode( $row->data, true );
+            $data    = is_array( $decoded ) ? $decoded : [];
+        } elseif ( is_array( $row->data ) ) {
+            $data = $row->data;
+        }
+
+        $type = is_string( $row->type ) && $row->type !== ''
+            ? $row->type
+            : ( is_string( $data['type'] ?? null ) ? $data['type'] : null );
+
+        $status = is_string( $row->status ) && $row->status !== ''
+            ? $row->status
+            : ( is_string( $data['status'] ?? null ) ? $data['status'] : null );
+
+        return [
+            $type !== null ? strtolower( trim( $type ) ) : null,
+            $status !== null ? strtolower( trim( $status ) ) : null,
+        ];
     }
 
     /**
