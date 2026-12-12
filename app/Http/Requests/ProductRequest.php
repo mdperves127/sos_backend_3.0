@@ -23,6 +23,24 @@ class ProductRequest extends FormRequest {
      *
      * @return array<string, mixed>
      */
+    protected function prepareForValidation() {
+        $datas = $this->input( 'datas' );
+        if ( ! is_array( $datas ) ) {
+            return;
+        }
+
+        foreach ( $datas as $index => $row ) {
+            if ( ! is_array( $row ) ) {
+                continue;
+            }
+
+            $email = isset( $row['email'] ) ? trim( (string) $row['email'] ) : '';
+            $datas[$index]['email'] = $email !== '' ? $email : null;
+        }
+
+        $this->merge( ['datas' => $datas] );
+    }
+
     public function rules() {
         return [
             'payment_type'           => ['required', Rule::in( ['aamarpay', 'eps', 'uddoktapay', 'my-wallet', 'COD'] )],
@@ -41,7 +59,7 @@ class ProductRequest extends FormRequest {
             'datas'                  => ['required', 'array'],
             'datas.*.name'           => ['required'],
             'datas.*.phone'          => ['required', 'string', 'min:10'],
-            'datas.*.email'          => ['nullable', 'email'],
+            'datas.*.email'          => ['nullable', 'email', 'max:191'],
             'datas.*.city'           => ['nullable'],
             'datas.*.address'        => ['required', 'string', 'min:10'],
             'datas.*.variants'       => ['required', 'array'],

@@ -220,7 +220,9 @@ class ProductCheckoutService {
                 $order->product_id          = $product->id;
                 $order->name                = $data['name'];
                 $order->phone               = $data['phone'];
-                $order->email               = $data['email'];
+                $order->email               = isset( $data['email'] ) && trim( (string) $data['email'] ) !== ''
+                    ? trim( (string) $data['email'] )
+                    : null;
                 $order->city                = $data['city'] ?? null;
                 $order->address             = $data['address'];
                 $order->variants            = $variants;

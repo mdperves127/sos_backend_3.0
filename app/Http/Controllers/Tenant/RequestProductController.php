@@ -61,24 +61,80 @@ class RequestProductController extends Controller {
     }
 
     function RequestView( $id ) {
-        $product = ProductDetails::query()
-            ->with( ['product' => function ( $query ) {
-                $query->with( 'productImage' );
-            }] )
-            ->where( 'vendor_id', auth()->id() )
-            ->whereHas( 'affiliator', function ( $query ) {
-                $query->whereCentralSubscription()
-                    ->withinCentralSubscriptionProductApproveLimit();
-            } )
-            ->find( $id );
-        if ( !$product ) {
-            return $this->response( 'Not found' );
+        $found = $this->findDropshipperProductRequest( $id );
+
+        if ( ! $found ) {
+            return response()->json( [
+                'status'  => 404,
+                'message' => 'Not found',
+            ], 404 );
         }
 
         return response()->json( [
             'status'  => 200,
-            'product' => $product,
+            'product' => $found,
         ] );
+    }
+
+    /**
+     * Request rows live on dropshipper tenant DBs (same source as the list).
+     */
+    private function findDropshipperProductRequest( $id ): ?object {
+        $merchantId = (string) tenant()->id;
+        $tenants    = Tenant::on( 'mysql' )->where( 'type', 'dropshipper' )->get();
+
+        foreach ( $tenants as $tenant ) {
+            try {
+                $connectionName = $this->configureTenantConnection( (string) $tenant->id );
+                if ( ! $connectionName ) {
+                    continue;
+                }
+
+                $row = DB::connection( $connectionName )->table( 'product_details' )
+                    ->where( 'id', $id )
+                    ->where( 'tenant_id', $merchantId )
+                    ->first();
+
+                if ( ! $row ) {
+                    continue;
+                }
+
+                $row->dropshipper_tenant_id   = $tenant->id;
+                $row->dropshipper_tenant_name = $tenant->company_name;
+                $row->tenant_id               = $tenant->id;
+                $row->tenant_name             = $tenant->company_name;
+                $row->tenant_owner            = $tenant->owner_name;
+
+                $merchantConnection = $this->configureTenantConnection( $merchantId );
+                if ( $merchantConnection && isset( $row->product_id ) ) {
+                    $product = Product::on( $merchantConnection )
+                        ->with( 'productImage' )
+                        ->find( $row->product_id );
+                    $row->product = $product;
+                    $row->dropshipper_message = $product?->dropshipper_message;
+                }
+
+                if ( isset( $row->vendor_id ) ) {
+                    $row->vendor = User::on( $connectionName )
+                        ->select( 'id', 'name' )
+                        ->find( $row->vendor_id );
+                }
+                if ( isset( $row->user_id ) ) {
+                    $row->affiliator = User::on( $connectionName )
+                        ->select( 'id', 'name' )
+                        ->find( $row->user_id );
+                }
+
+                return $row;
+            } catch ( \Exception $e ) {
+                \Log::warning( "Failed to view dropshipper request {$id} on tenant {$tenant->id}: " . $e->getMessage() );
+                continue;
+            } finally {
+                DB::setDefaultConnection( 'mysql' );
+            }
+        }
+
+        return null;
     }
 
     function RequestActive() {
@@ -210,7 +266,7 @@ class RequestProductController extends Controller {
 
                 if ( $merchantConnection ) {
                     $product = Product::on( $merchantConnection )
-                        ->select( 'id', 'name', 'selling_price', 'image' )
+                        ->select( 'id', 'name', 'selling_price', 'image', 'dropshipper_message' )
                         ->find( $productDetail->product_id );
 
                     if ( $product ) {
