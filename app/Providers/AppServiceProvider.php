@@ -2,9 +2,7 @@
 
 namespace App\Providers;
 
-use App\Models\Order;
 use App\Models\Product;
-use App\Observers\OrderFraudCacheObserver;
 use App\Observers\ProductObserver;
 use App\Services\CpanelService;
 use Illuminate\Pagination\Paginator;
@@ -34,7 +32,6 @@ class AppServiceProvider extends ServiceProvider
     {
            Schema::defaultStringLength(191);
            Paginator::useBootstrap();
-           Order::observe( OrderFraudCacheObserver::class );
         //    Product::observe(ProductObserver::class);
     }
 }

@@ -112,9 +112,8 @@ return [
         'callback_base_url' => env( 'UDDOKTAPAY_CALLBACK_BASE_URL', env( 'APP_URL' ) ),
     ],
 
-    // Fraud check. FRAUD_ENGINE=local uses the self-hosted engine; fraudbd keeps the paid provider.
+    // FraudBD courier fraud check — https://www.fraudbd.com/api-documentation
     'fraud' => [
-        'engine'  => env( 'FRAUD_ENGINE', 'local' ),
         'api_url' => env( 'FRAUD_API_URL', 'https://fraudbd.com' ),
         'api_key' => env( 'FRAUD_API_KEY', '' ),
         'timeout' => (int) env( 'FRAUD_API_TIMEOUT', 20 ),

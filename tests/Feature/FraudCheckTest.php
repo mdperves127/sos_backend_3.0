@@ -15,8 +15,6 @@ class FraudCheckTest extends TestCase
         parent::setUp();
 
         config( [
-            'services.fraud.engine'  => 'fraudbd',
-            'fraud.engine'           => 'fraudbd',
             'services.fraud.api_url' => 'https://fraudbd.test',
             'services.fraud.api_key' => 'test-key',
             'services.fraud.timeout' => 5,
@@ -100,7 +98,7 @@ class FraudCheckTest extends TestCase
         ] );
 
         $this->expectException( \RuntimeException::class );
-        $this->expectExceptionMessage( 'Server error' );
+        $this->expectExceptionMessage( 'Fraud check provider returned an error.' );
 
         app( FraudCheckService::class )->check( '01712345678' );
     }

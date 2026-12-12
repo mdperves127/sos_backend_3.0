@@ -2,28 +2,17 @@
 
 namespace App\Services;
 
-use App\Services\Fraud\LocalFraudCheckEngine;
-use App\Services\Fraud\PhoneNumberNormalizer;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 /**
- * Courier fraud history lookup.
- * FRAUD_ENGINE=local uses tenant order history. FRAUD_ENGINE=fraudbd keeps the paid provider.
+ * Courier fraud history lookup via FraudBD public API.
  *
  * @see https://www.fraudbd.com/api-documentation
  */
 class FraudCheckService
 {
-    public function __construct(
-        private ?PhoneNumberNormalizer $normalizer = null,
-        private ?LocalFraudCheckEngine $localEngine = null,
-    ) {
-        $this->normalizer  = $normalizer ?? app( PhoneNumberNormalizer::class );
-        $this->localEngine = $localEngine ?? app( LocalFraudCheckEngine::class );
-    }
-
     /**
      * @return array{
      *     phone: string,
@@ -40,11 +29,6 @@ class FraudCheckService
 
         if ( $normalized === null ) {
             throw new RuntimeException( 'Invalid Bangladesh phone number. Use a valid 01XXXXXXXXX number.' );
-        }
-
-        $engine = strtolower( (string) config( 'services.fraud.engine', config( 'fraud.engine', 'local' ) ) );
-        if ( $engine === 'local' ) {
-            return $this->localEngine->check( $normalized );
         }
 
         $apiUrl = rtrim( (string) config( 'services.fraud.api_url', 'https://fraudbd.com' ), '/' );
@@ -81,20 +65,12 @@ class FraudCheckService
         }
 
         if ( ! $response->successful() ) {
-            $payload = $response->json();
-            $providerMessage = is_array( $payload ) ? trim( (string) ( $payload['message'] ?? '' ) ) : '';
-
             Log::warning( 'Fraud check provider HTTP error', [
-                'phone'   => $normalized,
-                'status'  => $response->status(),
-                'message' => $providerMessage !== '' ? $providerMessage : null,
+                'phone'  => $normalized,
+                'status' => $response->status(),
             ] );
 
-            throw new RuntimeException(
-                $providerMessage !== ''
-                    ? $providerMessage
-                    : 'Fraud check provider returned an error.'
-            );
+            throw new RuntimeException( 'Fraud check provider returned an error.' );
         }
 
         $payload = $response->json();
@@ -118,7 +94,21 @@ class FraudCheckService
      */
     public function normalizeBangladeshPhone( string $phone ): ?string
     {
-        return $this->normalizer->normalize( $phone );
+        $digits = preg_replace( '/\D+/', '', $phone ) ?? '';
+
+        if ( str_starts_with( $digits, '880' ) && strlen( $digits ) >= 13 ) {
+            $digits = substr( $digits, 3 );
+        }
+
+        if ( strlen( $digits ) === 10 && str_starts_with( $digits, '1' ) ) {
+            $digits = '0' . $digits;
+        }
+
+        if ( ! preg_match( '/^01[3-9]\d{8}$/', $digits ) ) {
+            return null;
+        }
+
+        return $digits;
     }
 
     /**
