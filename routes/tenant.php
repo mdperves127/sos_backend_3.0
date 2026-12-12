@@ -492,7 +492,7 @@ Route::middleware( [
         // Leftover storefront carts (incomplete checkout) for merchant dashboard
         Route::get( 'tenant-abandoned-cart', [AbandonedCartController::class, 'index'] );
 
-        // Courier fraud check by phone (FraudBD)
+        // Courier fraud check by phone (local engine or FraudBD, same response contract)
         Route::post( 'fraud-check', [FraudCheckController::class, 'check'] )
             ->middleware( 'throttle:fraud-check' );
 

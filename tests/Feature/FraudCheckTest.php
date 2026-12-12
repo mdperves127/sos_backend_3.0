@@ -15,6 +15,8 @@ class FraudCheckTest extends TestCase
         parent::setUp();
 
         config( [
+            'services.fraud.engine'  => 'fraudbd',
+            'fraud.engine'           => 'fraudbd',
             'services.fraud.api_url' => 'https://fraudbd.test',
             'services.fraud.api_key' => 'test-key',
             'services.fraud.timeout' => 5,
