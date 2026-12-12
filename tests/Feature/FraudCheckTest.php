@@ -98,7 +98,7 @@ class FraudCheckTest extends TestCase
         ] );
 
         $this->expectException( \RuntimeException::class );
-        $this->expectExceptionMessage( 'Fraud check provider returned an error.' );
+        $this->expectExceptionMessage( 'Server error' );
 
         app( FraudCheckService::class )->check( '01712345678' );
     }

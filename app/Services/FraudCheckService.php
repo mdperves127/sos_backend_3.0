@@ -65,12 +65,20 @@ class FraudCheckService
         }
 
         if ( ! $response->successful() ) {
+            $payload = $response->json();
+            $providerMessage = is_array( $payload ) ? trim( (string) ( $payload['message'] ?? '' ) ) : '';
+
             Log::warning( 'Fraud check provider HTTP error', [
-                'phone'  => $normalized,
-                'status' => $response->status(),
+                'phone'   => $normalized,
+                'status'  => $response->status(),
+                'message' => $providerMessage !== '' ? $providerMessage : null,
             ] );
 
-            throw new RuntimeException( 'Fraud check provider returned an error.' );
+            throw new RuntimeException(
+                $providerMessage !== ''
+                    ? $providerMessage
+                    : 'Fraud check provider returned an error.'
+            );
         }
 
         $payload = $response->json();
