@@ -695,7 +695,7 @@ class CartController extends Controller
 
                 if ( $merchantProduct ) {
                     $cartItem->unsetRelation( 'product' );
-                    $cartItem->setAttribute( 'product', $merchantProduct );
+                    $cartItem->setRelation( 'product', $this->hydrateMerchantProduct( $merchantProduct ) );
                 }
             }
 
@@ -711,7 +711,12 @@ class CartController extends Controller
      */
     private function enrichCartVariantData( $cartItems ) {
         return $cartItems->map( function ( Cart $cartItem ) {
-            $product      = $cartItem->product;
+            $product = $cartItem->product;
+            if ( $product && ! $product instanceof Product ) {
+                $product = $this->hydrateMerchantProduct( $product );
+                $cartItem->setRelation( 'product', $product );
+            }
+
             $variantsJson = is_array( $product?->variants ) ? $product->variants : [];
             $byId         = [];
 
@@ -783,5 +788,25 @@ class CartController extends Controller
 
             return $cartItem;
         } );
+    }
+
+    /**
+     * Cross-tenant merchant product rows are stdClass; cart enrichment needs an Eloquent Product.
+     */
+    private function hydrateMerchantProduct( object $record ): Product
+    {
+        if ( $record instanceof Product ) {
+            return $record;
+        }
+
+        $attributes = (array) $record;
+        unset( $attributes['tenant_id'], $attributes['tenant_domain'], $attributes['tenant_name'] );
+
+        $product = new Product();
+        $product->setRawAttributes( $attributes, true );
+        $product->exists = true;
+        $product->syncOriginal();
+
+        return $product;
     }
 }
