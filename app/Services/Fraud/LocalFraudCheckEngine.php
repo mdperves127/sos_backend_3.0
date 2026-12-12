@@ -27,7 +27,9 @@ class LocalFraudCheckEngine
         $cacheKey = $this->cacheKey( (string) tenant( 'id' ), $normalizedPhone );
         $ttl      = max( 30, (int) config( 'fraud.cache_ttl', 300 ) );
 
-        return Cache::remember( $cacheKey, $ttl, function () use ( $normalizedPhone ) {
+        // Stancl TenantCacheManager wraps Cache::* in tags(). File/database stores
+        // cannot tag and throw BadMethodCallException, which the controller maps to 500.
+        return $this->store()->remember( $cacheKey, $ttl, function () use ( $normalizedPhone ) {
             $history = $this->history->summarize( $normalizedPhone );
             $scored  = $this->scoring->score( $history );
 
@@ -42,11 +44,19 @@ class LocalFraudCheckEngine
             return;
         }
 
-        Cache::forget( $this->cacheKey( $tenantId, $normalized ) );
+        $this->store()->forget( $this->cacheKey( $tenantId, $normalized ) );
     }
 
     public function cacheKey( string $tenantId, string $normalizedPhone ): string
     {
         return 'fraud:local:' . $tenantId . ':' . $normalizedPhone;
+    }
+
+    /**
+     * Named store bypasses tenant cache tags. Keys already include tenant id.
+     */
+    private function store()
+    {
+        return Cache::store( config( 'cache.default', 'file' ) );
     }
 }
