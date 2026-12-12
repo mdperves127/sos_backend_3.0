@@ -10,6 +10,7 @@ use App\Models\Product;
 use App\Service\Vendor\ProductVariantService;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use RuntimeException;
 
 /**
@@ -29,7 +30,7 @@ class OrderEditService
             ->where( 'vendor_id', $vendorId )
             ->with( [
                 'product:id,name,image,sku,selling_price,discount_price',
-                'orderDetails',
+                'orderDetails.product:id,name,image,sku,selling_price,discount_price',
                 'pickupArea:id,address',
                 'deliveryArea:id,address',
             ] )
@@ -44,6 +45,7 @@ class OrderEditService
         return [
             'order'         => $order,
             'items'         => $this->resolveCurrentItems( $order ),
+            'products'      => $this->catalogProducts( $vendorId ),
             'editable'      => $lockedReason === null,
             'locked_reason' => $lockedReason,
             'totals'        => $this->snapshotTotals( $order ),
@@ -72,6 +74,7 @@ class OrderEditService
             $audits = [];
             $before = $this->snapshotOrder( $order );
 
+            $this->applyFormData( $order, $payload, $audits );
             $this->applyCustomerAndAddress( $order, $payload, $audits );
             $this->applyDiscountAndDelivery( $order, $payload, $audits );
 
@@ -201,17 +204,23 @@ class OrderEditService
 
         if ( $details->isNotEmpty() ) {
             return $details->map( function ( OrderDetails $row ) {
+                $variantId = ProductVariantService::normalizeNullableId( $row->variant_id ?? null );
+                $label     = $row->variant_label ?? null;
+
                 return [
-                    'id'           => $row->id,
-                    'product_id'   => (int) $row->product_id,
-                    'product_name' => $row->product?->name,
-                    'unit_id'      => $row->unit_id,
-                    'size_id'      => $row->size_id,
-                    'color_id'     => $row->color_id,
-                    'qty'          => (int) $row->sub_qty,
-                    'rate'         => (float) $row->rate,
-                    'sub_total'    => (float) $row->sub_total,
-                    'source'       => 'order_details',
+                    'id'              => $row->id,
+                    'product_id'      => (int) $row->product_id,
+                    'product_name'    => $row->product_name ?: $row->product?->name,
+                    'variant_id'      => $variantId,
+                    'variant_label'   => $label,
+                    'variant_options' => is_array( $row->variant_options ?? null ) ? $row->variant_options : [],
+                    'unit_id'         => $row->unit_id,
+                    'size_id'         => $row->size_id,
+                    'color_id'        => $row->color_id,
+                    'qty'             => (int) $row->sub_qty,
+                    'rate'            => (float) $row->rate,
+                    'sub_total'       => (float) $row->sub_total,
+                    'source'          => 'order_details',
                 ];
             } )->values()->all();
         }
@@ -221,32 +230,229 @@ class OrderEditService
         }
 
         $variants = Order::normalizeVariants( $order->variants );
-        $qty      = (int) ( $order->qty ?? 0 );
-        if ( $qty < 1 && $variants !== [] ) {
-            $qty = 0;
+        if ( $variants !== [] ) {
+            $items = [];
             foreach ( $variants as $variant ) {
-                $variant = (array) $variant;
-                $qty += (int) ( $variant['qty'] ?? $variant['quantity'] ?? 0 );
+                $variant   = (array) $variant;
+                $qty       = (int) ( $variant['qty'] ?? $variant['quantity'] ?? 0 );
+                $rate      = (float) ( $variant['rate'] ?? $variant['price'] ?? $variant['unit_price'] ?? 0 );
+                $variantId = ProductVariantService::normalizeNullableId( $variant['variant_id'] ?? $variant['id'] ?? null );
+                $label     = $variant['variant_label'] ?? $variant['label'] ?? null;
+
+                if ( $qty < 1 ) {
+                    continue;
+                }
+
+                if ( $rate <= 0 ) {
+                    $rate = round( (float) $order->product_amount / max( 1, (int) $order->qty ), 2 );
+                }
+
+                $items[] = [
+                    'id'              => null,
+                    'product_id'      => (int) ( $variant['product_id'] ?? $order->product_id ),
+                    'product_name'    => $variant['product_name'] ?? $order->product?->name,
+                    'variant_id'      => $variantId,
+                    'variant_label'   => $label,
+                    'variant_options' => array_values( (array) ( $variant['variant_options'] ?? $variant['options'] ?? [] ) ),
+                    'unit_id'         => ProductVariantService::normalizeNullableId( $variant['unit_id'] ?? null ),
+                    'size_id'         => ProductVariantService::normalizeNullableId( $variant['size_id'] ?? null ),
+                    'color_id'        => ProductVariantService::normalizeNullableId( $variant['color_id'] ?? null ),
+                    'qty'             => $qty,
+                    'rate'            => $rate,
+                    'sub_total'       => round( $rate * $qty, 2 ),
+                    'source'          => 'variants',
+                ];
+            }
+
+            if ( $items !== [] ) {
+                return $items;
             }
         }
 
+        $qty  = max( 1, (int) ( $order->qty ?? 0 ) );
         $rate = $qty > 0
             ? round( (float) $order->product_amount / $qty, 2 )
             : (float) ( $order->product_amount ?? 0 );
 
         return [[
-            'id'           => null,
-            'product_id'   => (int) $order->product_id,
-            'product_name' => $order->product?->name,
-            'unit_id'      => null,
-            'size_id'      => null,
-            'color_id'     => null,
-            'qty'          => max( 1, $qty ),
-            'rate'         => $rate,
-            'sub_total'    => (float) ( $order->product_amount ?? 0 ),
-            'variants'     => $variants,
-            'source'       => 'variants',
+            'id'              => null,
+            'product_id'      => (int) $order->product_id,
+            'product_name'    => $order->product?->name,
+            'variant_id'      => null,
+            'variant_label'   => null,
+            'variant_options' => [],
+            'unit_id'         => null,
+            'size_id'         => null,
+            'color_id'        => null,
+            'qty'             => $qty,
+            'rate'            => $rate,
+            'sub_total'       => (float) ( $order->product_amount ?? 0 ),
+            'source'          => 'variants',
         ]];
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function catalogProducts( int $vendorId ): array
+    {
+        return Product::where( 'vendor_id', $vendorId )
+            ->select( ['id', 'name', 'slug', 'sku', 'image', 'selling_price', 'discount_price', 'variants', 'qty'] )
+            ->orderBy( 'name' )
+            ->get()
+            ->map( function ( Product $product ) {
+                $catalog = ProductVariantService::presentForCatalog( $product );
+
+                return [
+                    'id'            => (int) $product->id,
+                    'name'          => $product->name,
+                    'slug'          => $product->slug,
+                    'sku'           => $product->sku,
+                    'image'         => $product->image,
+                    'selling_price' => (float) ( $product->discount_price ?: $product->selling_price ?: 0 ),
+                    'has_variants'  => (bool) $catalog['has_variants'],
+                    'variants'      => $catalog['variants'],
+                ];
+            } )
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @param  array<string, mixed>  $catalog
+     * @return array<string, mixed>|null
+     */
+    private function resolveCatalogVariant( array $catalog, ?int $variantId ): ?array
+    {
+        if ( ! $variantId ) {
+            return null;
+        }
+
+        foreach ( $catalog['variants'] ?? [] as $variant ) {
+            $id = (int) ( $variant['variant_id'] ?? $variant['id'] ?? 0 );
+            if ( $id === $variantId ) {
+                return $variant;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Persist dynamic checkout form values and keep core customer columns in sync.
+     *
+     * @param  array<string, mixed>  $payload
+     * @param  array<int, array<string, mixed>>  $audits
+     */
+    private function applyFormData( Order $order, array &$payload, array &$audits ): void
+    {
+        $incoming = null;
+        if ( is_array( $payload['form_values'] ?? null ) ) {
+            $incoming = $payload['form_values'];
+        } elseif ( is_array( $payload['form_data']['values'] ?? null ) ) {
+            $incoming = $payload['form_data']['values'];
+        }
+
+        if ( ! is_array( $incoming ) ) {
+            return;
+        }
+
+        $current = is_array( $order->form_data ) ? $order->form_data : [];
+        $schema  = is_array( $current['schema'] ?? null ) ? $current['schema'] : [];
+        if ( $schema === [] && is_array( $payload['form_data']['schema'] ?? null ) ) {
+            $schema = $payload['form_data']['schema'];
+        }
+
+        $oldValues = is_array( $current['values'] ?? null ) ? $current['values'] : [];
+        $newValues = $oldValues;
+
+        foreach ( $incoming as $key => $value ) {
+            if ( ! is_string( $key ) && ! is_int( $key ) ) {
+                continue;
+            }
+
+            $fieldId = (string) $key;
+            if ( $value === null ) {
+                $newValues[$fieldId] = '';
+            } elseif ( is_scalar( $value ) ) {
+                $newValues[$fieldId] = (string) $value;
+            } else {
+                $newValues[$fieldId] = json_encode( $value );
+            }
+        }
+
+        $schemaById = [];
+        foreach ( $schema as $field ) {
+            if ( ! is_array( $field ) || empty( $field['id'] ) ) {
+                continue;
+            }
+            $schemaById[(string) $field['id']] = $field;
+        }
+
+        foreach ( $schemaById as $fieldId => $field ) {
+            if ( array_key_exists( 'enabled', $field ) && $field['enabled'] === false ) {
+                continue;
+            }
+
+            $value = trim( (string) ( $newValues[$fieldId] ?? '' ) );
+            $label = (string) ( $field['label'] ?? $fieldId );
+            $type  = strtolower( (string) ( $field['type'] ?? 'text' ) );
+
+            if ( ! empty( $field['required'] ) && $value === '' ) {
+                throw new RuntimeException( $label . ' is required.' );
+            }
+
+            if ( $type === 'email' && $value !== '' && ! filter_var( $value, FILTER_VALIDATE_EMAIL ) ) {
+                throw new RuntimeException( $label . ' must be a valid email.' );
+            }
+
+            if ( in_array( $type, ['tel', 'phone'], true ) && $value !== '' && strlen( preg_replace( '/\D+/', '', $value ) ?? '' ) < 10 ) {
+                throw new RuntimeException( $label . ' must be at least 10 digits.' );
+            }
+        }
+
+        foreach ( $newValues as $fieldId => $newValue ) {
+            $oldValue = $oldValues[$fieldId] ?? null;
+            if ( (string) ( $oldValue ?? '' ) === (string) ( $newValue ?? '' ) ) {
+                continue;
+            }
+
+            $label = (string) ( $schemaById[$fieldId]['label'] ?? $fieldId );
+            $audits[] = $this->auditDraft(
+                'form_field_changed',
+                'form_data.' . $fieldId,
+                $oldValue,
+                $newValue,
+                ['label' => $label]
+            );
+        }
+
+        $order->form_data = [
+            'schema' => $schema,
+            'values' => $newValues,
+        ];
+
+        $aliases = [
+            'name'            => ['name', 'full_name', 'customer_name'],
+            'phone'           => ['phone', 'mobile', 'phone_number'],
+            'email'           => ['email'],
+            'city'            => ['city'],
+            'address'         => ['address', 'full_address'],
+            'additional_note' => ['notes', 'note', 'additional_note'],
+        ];
+
+        foreach ( $aliases as $column => $keys ) {
+            if ( array_key_exists( $column, $payload ) ) {
+                continue;
+            }
+
+            foreach ( $keys as $key ) {
+                if ( array_key_exists( $key, $newValues ) ) {
+                    $payload[$column] = $newValues[$key];
+                    break;
+                }
+            }
+        }
     }
 
     /**
@@ -392,22 +598,37 @@ class OrderEditService
                 throw new RuntimeException( 'Invalid product selected.' );
             }
 
+            $catalog     = ProductVariantService::presentForCatalog( $product );
+            $variantId   = ProductVariantService::normalizeNullableId( $item['variant_id'] ?? null );
+            $variant     = $this->resolveCatalogVariant( $catalog, $variantId );
+
+            if ( ! empty( $catalog['has_variants'] ) && ! $variant ) {
+                throw new RuntimeException( 'Select a variant for ' . ( $product->name ?: 'this product' ) . '.' );
+            }
+
+            if ( $variant ) {
+                $variantId = (int) ( $variant['variant_id'] ?? $variant['id'] );
+            }
+
             if ( $rate <= 0 ) {
-                $rate = (float) ( $product->discount_price ?: $product->selling_price ?: 0 );
+                $rate = (float) ( $variant['price'] ?? $variant['rate'] ?? $product->discount_price ?: $product->selling_price ?: 0 );
             }
 
             $normalized[] = [
-                'id'         => isset( $item['id'] ) && $item['id'] !== null && $item['id'] !== ''
+                'id'              => isset( $item['id'] ) && $item['id'] !== null && $item['id'] !== ''
                     ? (int) $item['id']
                     : null,
-                'product_id' => $productId,
-                'product'    => $product,
-                'unit_id'    => ProductVariantService::normalizeNullableId( $item['unit_id'] ?? null ),
-                'size_id'    => ProductVariantService::normalizeNullableId( $item['size_id'] ?? null ),
-                'color_id'   => ProductVariantService::normalizeNullableId( $item['color_id'] ?? null ),
-                'qty'        => $qty,
-                'rate'       => $rate,
-                'sub_total'  => round( $rate * $qty, 2 ),
+                'product_id'      => $productId,
+                'product'         => $product,
+                'variant_id'      => $variantId,
+                'variant_label'   => $variant['label'] ?? ( $item['variant_label'] ?? null ),
+                'variant_options' => array_values( (array) ( $variant['options'] ?? [] ) ),
+                'unit_id'         => ProductVariantService::normalizeNullableId( $variant['unit_id'] ?? $item['unit_id'] ?? null ),
+                'size_id'         => ProductVariantService::normalizeNullableId( $variant['size_id'] ?? $item['size_id'] ?? null ),
+                'color_id'        => ProductVariantService::normalizeNullableId( $variant['color_id'] ?? $item['color_id'] ?? null ),
+                'qty'             => $qty,
+                'rate'            => $rate,
+                'sub_total'       => round( $rate * $qty, 2 ),
             ];
         }
 
@@ -441,30 +662,65 @@ class OrderEditService
         $keptIds = [];
 
         foreach ( $normalized as $line ) {
-            if ( $line['id'] && $existingDetails->has( $line['id'] ) ) {
+            $lineId = $line['id'];
+            if ( ! $lineId ) {
+                $match = $existingDetails->first( function ( OrderDetails $detail ) use ( $line, $keptIds ) {
+                    if ( in_array( $detail->id, $keptIds, true ) ) {
+                        return false;
+                    }
+
+                    $detailVariant = ProductVariantService::normalizeNullableId( $detail->variant_id ?? null );
+
+                    return (int) $detail->product_id === $line['product_id']
+                        && (int) ( $detailVariant ?? 0 ) === (int) ( $line['variant_id'] ?? 0 );
+                } );
+
+                if ( $match ) {
+                    $lineId = $match->id;
+                }
+            }
+
+            if ( $lineId && $existingDetails->has( $lineId ) ) {
                 /** @var OrderDetails $detail */
-                $detail = $existingDetails->get( $line['id'] );
+                $detail = $existingDetails->get( $lineId );
                 $keptIds[] = $detail->id;
 
-                $oldQty  = (int) $detail->sub_qty;
-                $oldRate = (float) $detail->rate;
-                $delta   = $line['qty'] - $oldQty;
+                $oldQty       = (int) $detail->sub_qty;
+                $oldRate      = (float) $detail->rate;
+                $oldVariantId = ProductVariantService::normalizeNullableId( $detail->variant_id ?? null );
+                $oldLabel     = $detail->variant_label ?? null;
 
                 if ( (int) $detail->product_id !== $line['product_id'] ) {
                     throw new RuntimeException( 'Changing product on an existing line is not supported. Remove and add instead.' );
                 }
 
-                if ( $delta !== 0 ) {
+                $variantChanged = (int) ( $oldVariantId ?? 0 ) !== (int) ( $line['variant_id'] ?? 0 );
+                $qtyChanged     = $oldQty !== $line['qty'];
+
+                if ( $variantChanged || $qtyChanged ) {
+                    $this->adjustStock(
+                        $order,
+                        (int) $detail->product_id,
+                        ProductVariantService::normalizeNullableId( $detail->unit_id ),
+                        ProductVariantService::normalizeNullableId( $detail->size_id ),
+                        ProductVariantService::normalizeNullableId( $detail->color_id ),
+                        -1 * $oldQty,
+                        $vendorId,
+                        $oldVariantId
+                    );
                     $this->adjustStock(
                         $order,
                         $line['product_id'],
                         $line['unit_id'],
                         $line['size_id'],
                         $line['color_id'],
-                        $delta,
-                        $vendorId
+                        $line['qty'],
+                        $vendorId,
+                        $line['variant_id']
                     );
+                }
 
+                if ( $qtyChanged ) {
                     $audits[] = $this->auditDraft(
                         'quantity_changed',
                         'quantity',
@@ -474,6 +730,23 @@ class OrderEditService
                             'order_detail_id' => $detail->id,
                             'product_id'      => $line['product_id'],
                             'product_name'    => $line['product']->name ?? null,
+                            'variant_label'   => $line['variant_label'],
+                        ]
+                    );
+                }
+
+                if ( $variantChanged ) {
+                    $audits[] = $this->auditDraft(
+                        'variant_changed',
+                        'variant',
+                        $oldLabel ?: ( $oldVariantId ? (string) $oldVariantId : null ),
+                        $line['variant_label'] ?: ( $line['variant_id'] ? (string) $line['variant_id'] : null ),
+                        [
+                            'order_detail_id' => $detail->id,
+                            'product_id'      => $line['product_id'],
+                            'product_name'    => $line['product']->name ?? null,
+                            'old_variant_id'  => $oldVariantId,
+                            'new_variant_id'  => $line['variant_id'],
                         ]
                     );
                 }
@@ -492,27 +765,17 @@ class OrderEditService
                     );
                 }
 
-                $detail->unit_id   = $line['unit_id'];
-                $detail->size_id   = $line['size_id'];
-                $detail->color_id  = $line['color_id'];
-                $detail->sub_qty   = $line['qty'];
-                $detail->rate      = $line['rate'];
-                $detail->sub_total = $line['sub_total'];
+                $this->fillDetailVariant( $detail, $line );
                 $detail->save();
 
                 continue;
             }
 
-            $detail = OrderDetails::create( [
-                'order_id'   => $order->id,
-                'product_id' => $line['product_id'],
-                'unit_id'    => $line['unit_id'],
-                'size_id'    => $line['size_id'],
-                'color_id'   => $line['color_id'],
-                'sub_qty'    => $line['qty'],
-                'rate'       => $line['rate'],
-                'sub_total'  => $line['sub_total'],
-            ] );
+            $detail = new OrderDetails();
+            $detail->order_id   = $order->id;
+            $detail->product_id = $line['product_id'];
+            $this->fillDetailVariant( $detail, $line );
+            $detail->save();
 
             $this->adjustStock(
                 $order,
@@ -521,7 +784,8 @@ class OrderEditService
                 $line['size_id'],
                 $line['color_id'],
                 $line['qty'],
-                $vendorId
+                $vendorId,
+                $line['variant_id']
             );
 
             $keptIds[] = $detail->id;
@@ -552,7 +816,8 @@ class OrderEditService
                 ProductVariantService::normalizeNullableId( $detail->size_id ),
                 ProductVariantService::normalizeNullableId( $detail->color_id ),
                 -1 * (int) $detail->sub_qty,
-                $vendorId
+                $vendorId,
+                ProductVariantService::normalizeNullableId( $detail->variant_id ?? null )
             );
 
             $audits[] = $this->auditDraft(
@@ -577,6 +842,8 @@ class OrderEditService
         if ( $first ) {
             $order->product_id = $first->product_id;
         }
+
+        $this->syncOrderVariantsFromDetails( $order );
     }
 
     /**
@@ -641,7 +908,16 @@ class OrderEditService
                 );
             }
 
-            $this->adjustStock( $order, $productId, $unitId, $sizeId, $colorId, $delta, $vendorId );
+            $variantId = null;
+            if ( $variants !== [] ) {
+                $variantId = ProductVariantService::normalizeNullableId(
+                    ( (array) ( $variants[0] ?? [] ) )['variant_id']
+                    ?? ( (array) ( $variants[0] ?? [] ) )['id']
+                    ?? null
+                );
+            }
+
+            $this->adjustStock( $order, $productId, $unitId, $sizeId, $colorId, $delta, $vendorId, $variantId );
 
             $audits[] = $this->auditDraft(
                 'quantity_changed',
@@ -691,16 +967,22 @@ class OrderEditService
                 continue;
             }
 
-            OrderDetails::create( [
-                'order_id'   => $order->id,
-                'product_id' => $item['product_id'],
-                'unit_id'    => $item['unit_id'] ?? null,
-                'size_id'    => $item['size_id'] ?? null,
-                'color_id'   => $item['color_id'] ?? null,
-                'sub_qty'    => $item['qty'],
-                'rate'       => $item['rate'],
-                'sub_total'  => $item['sub_total'],
+            $detail = new OrderDetails();
+            $detail->order_id   = $order->id;
+            $detail->product_id = $item['product_id'];
+            $this->fillDetailVariant( $detail, [
+                'unit_id'         => $item['unit_id'] ?? null,
+                'size_id'         => $item['size_id'] ?? null,
+                'color_id'        => $item['color_id'] ?? null,
+                'variant_id'      => $item['variant_id'] ?? null,
+                'variant_label'   => $item['variant_label'] ?? null,
+                'variant_options' => $item['variant_options'] ?? [],
+                'qty'             => $item['qty'],
+                'rate'            => $item['rate'],
+                'sub_total'       => $item['sub_total'],
+                'product'         => $order->product,
             ] );
+            $detail->save();
         }
 
         // Stock already reserved for the migrated qty — no stock change here.
@@ -716,7 +998,8 @@ class OrderEditService
         ?int $sizeId,
         ?int $colorId,
         int $deltaQty,
-        int $vendorId
+        int $vendorId,
+        ?int $variantId = null
     ): void {
         if ( $deltaQty === 0 ) {
             return;
@@ -733,7 +1016,8 @@ class OrderEditService
                 $sizeId,
                 $colorId,
                 $deltaQty,
-                $vendorId
+                $vendorId,
+                $variantId
             );
         } else {
             ProductVariantService::incrementStock(
@@ -742,9 +1026,62 @@ class OrderEditService
                 $sizeId,
                 $colorId,
                 abs( $deltaQty ),
-                $vendorId
+                $vendorId,
+                $variantId
             );
         }
+    }
+
+    /**
+     * @param  array<string, mixed>  $line
+     */
+    private function fillDetailVariant( OrderDetails $detail, array $line ): void
+    {
+        $detail->unit_id   = $line['unit_id'] ?? null;
+        $detail->size_id   = $line['size_id'] ?? null;
+        $detail->color_id  = $line['color_id'] ?? null;
+        $detail->sub_qty   = $line['qty'];
+        $detail->rate      = $line['rate'];
+        $detail->sub_total = $line['sub_total'];
+
+        if ( Schema::hasColumn( 'order_details', 'variant_id' ) ) {
+            $detail->variant_id = $line['variant_id'] ?? null;
+        }
+        if ( Schema::hasColumn( 'order_details', 'variant_label' ) ) {
+            $detail->variant_label = $line['variant_label'] ?? null;
+        }
+        if ( Schema::hasColumn( 'order_details', 'variant_options' ) ) {
+            $detail->variant_options = $line['variant_options'] ?? [];
+        }
+        if ( Schema::hasColumn( 'order_details', 'product_name' ) ) {
+            $detail->product_name = $line['product']->name ?? $detail->product_name;
+        }
+    }
+
+    private function syncOrderVariantsFromDetails( Order $order ): void
+    {
+        $details = OrderDetails::where( 'order_id', $order->id )->with( 'product:id,name,sku,image' )->get();
+        if ( $details->isEmpty() ) {
+            return;
+        }
+
+        $order->variants = $details->map( function ( OrderDetails $detail ) {
+            return [
+                'id'              => $detail->variant_id ?: $detail->id,
+                'variant_id'      => $detail->variant_id,
+                'product_id'      => (int) $detail->product_id,
+                'product_name'    => $detail->product_name ?: $detail->product?->name,
+                'label'           => $detail->variant_label,
+                'variant_label'   => $detail->variant_label,
+                'qty'             => (int) $detail->sub_qty,
+                'rate'            => (float) $detail->rate,
+                'price'           => (float) $detail->rate,
+                'sku'             => $detail->sku ?: $detail->product?->sku,
+                'image'           => $detail->image ?: $detail->product?->image,
+                'options'         => is_array( $detail->variant_options ?? null ) ? $detail->variant_options : [],
+                'variant_options' => is_array( $detail->variant_options ?? null ) ? $detail->variant_options : [],
+            ];
+        } )->values()->all();
     }
 
     /**
