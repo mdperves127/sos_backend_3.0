@@ -247,7 +247,7 @@ Route::middleware( ['adminDatabase', 'adminAuth', 'isAPIAdmin'] )->group( functi
         Route::resource('web-rating', WebRatingController::class);
 
         // front end settings update
-        Route::prefix( 'admin/delivery-charge' )->group( function () {
+        Route::prefix( 'delivery-charge' )->group( function () {
             Route::get( '/', [AdminDeliveryChargeController::class, 'index'] );
             Route::post( 'store', [AdminDeliveryChargeController::class, 'store'] );
             Route::get( 'edit/{id}', [AdminDeliveryChargeController::class, 'edit'] );
