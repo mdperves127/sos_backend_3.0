@@ -278,8 +278,11 @@ class StorefrontCheckoutService
             ], 422 );
         }
 
-        $subtotal = round( collect( $lines )->sum( 'line_total' ), 2 );
-        $shipping = $digitalOnly ? 0.0 : (float) $delivery['charge'];
+        $subtotal         = round( collect( $lines )->sum( 'line_total' ), 2 );
+        $merchantTenantId = self::resolveMerchantTenantId( $request, $lines );
+        $shipping         = $digitalOnly
+            ? 0.0
+            : self::checkoutShippingAmount( $lines, (float) $delivery['charge'], $merchantTenantId );
 
         $couponInput = (array) $request->input( 'coupon', [] );
         $couponCode  = $couponInput['code'] ?? $request->input( 'coupon_code' );
@@ -301,7 +304,6 @@ class StorefrontCheckoutService
         $discount = (float) $couponCtx['discount'];
         $total    = max( 0, round( $subtotal + $shipping - $discount, 2 ) );
 
-        $merchantTenantId = self::resolveMerchantTenantId( $request, $lines );
         $tenant           = Tenant::on( 'mysql' )->find( $merchantTenantId );
         if ( ! $tenant ) {
             return response()->json( [
@@ -404,11 +406,14 @@ class StorefrontCheckoutService
                 $groupsByMerchant[$lineMerchantId][] = $groupLines;
             }
 
-            $savedOrders     = [];
-            $couponLeft      = $discount;
-            $shippingLeft    = $shipping;
-            $deliveryApplied = false;
-            $couponApplied   = false;
+            $savedOrders              = [];
+            $couponLeft               = $discount;
+            $shippingLeft             = $shipping;
+            $deliveryApplied          = false;
+            $couponApplied            = false;
+            $merchantDeliveryApplied  = [];
+            $chargePerMerchant        = DeliveryChargeCatalog::isDropshipperStorefront();
+            $perMerchantCharge        = (float) ( $delivery['charge'] ?? 0 );
 
             foreach ( $groupsByMerchant as $lineMerchantId => $merchantGroups ) {
                 $lineConnection = $lineConnections[$lineMerchantId];
@@ -429,7 +434,10 @@ class StorefrontCheckoutService
                 &$couponLeft,
                 &$shippingLeft,
                 &$deliveryApplied,
-                &$couponApplied
+                &$couponApplied,
+                &$merchantDeliveryApplied,
+                $chargePerMerchant,
+                $perMerchantCharge
             ) {
                 $savedOrders = [];
 
@@ -443,7 +451,9 @@ class StorefrontCheckoutService
 
                     $groupSubtotal = round( collect( $groupLines )->sum( 'line_total' ), 2 );
                     $groupQty      = (int) collect( $groupLines )->sum( 'qty' );
-                    $groupShipping = ( ! $deliveryApplied ) ? $shippingLeft : 0.0;
+                    $groupShipping = $chargePerMerchant
+                        ? ( empty( $merchantDeliveryApplied[$lineMerchantId] ) ? $perMerchantCharge : 0.0 )
+                        : ( ( ! $deliveryApplied ) ? $shippingLeft : 0.0 );
                     $groupDiscount = 0.0;
 
                     if ( ! $couponApplied && $couponLeft > 0 ) {
@@ -541,8 +551,12 @@ class StorefrontCheckoutService
                     }
 
                     if ( $groupShipping > 0 ) {
-                        $shippingLeft    = 0;
-                        $deliveryApplied = true;
+                        if ( $chargePerMerchant ) {
+                            $merchantDeliveryApplied[$lineMerchantId] = true;
+                        } else {
+                            $shippingLeft    = 0;
+                            $deliveryApplied = true;
+                        }
                     }
 
                     $savedOrders[] = [
@@ -1375,6 +1389,39 @@ class StorefrontCheckoutService
     /**
      * @param  array<int, array<string, mixed>>  $lines
      */
+    /**
+     * Dropshipper checkout charges the selected delivery area once for each merchant.
+     * Merchant storefront keeps a single delivery charge for the order.
+     *
+     * @param  array<int, array<string, mixed>>  $lines
+     */
+    private static function checkoutShippingAmount( array $lines, float $areaCharge, string|int|null $fallbackMerchantId ): float
+    {
+        if ( $areaCharge <= 0 ) {
+            return 0.0;
+        }
+
+        if ( ! DeliveryChargeCatalog::isDropshipperStorefront() ) {
+            return round( $areaCharge, 2 );
+        }
+
+        $merchantIds = [];
+        foreach ( $lines as $line ) {
+            if ( (int) ( $line['is_physical_product'] ?? 1 ) !== 1 ) {
+                continue;
+            }
+
+            $merchantId = self::lineMerchantTenantId( (array) $line, $fallbackMerchantId );
+            if ( $merchantId ) {
+                $merchantIds[$merchantId] = true;
+            }
+        }
+
+        $merchantCount = max( 1, count( $merchantIds ) );
+
+        return round( $areaCharge * $merchantCount, 2 );
+    }
+
     private static function linesAreDigitalOnly( array $lines ): bool
     {
         if ( $lines === [] ) {
