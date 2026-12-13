@@ -227,6 +227,7 @@ class MerchantFrontendController extends Controller
         $product->dropshipper_selling_price     = $productDetail->selling_price ?? null;
         $product->dropshipper_product_detail_id = $productDetail->id;
         $product->dropshipper_uniqid            = $productDetail->uniqid;
+        $product->merchant_tenant_id            = $productDetail->tenant_id ? (string) $productDetail->tenant_id : null;
     }
 
     /**

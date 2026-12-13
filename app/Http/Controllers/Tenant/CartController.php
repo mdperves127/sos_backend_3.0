@@ -373,14 +373,90 @@ class CartController extends Controller
         $deliveryCharge = $this->isDropshipperStorefront()
             ? \App\Services\DeliveryChargeCatalog::adminCharges( true )
             : DeliveryCharge::where( 'status', 'active' )->select( 'id', 'area', 'charge' )->get();
+
         return response()->json(
             [
                 'message' => 'Cart fetched successfully',
                 'success' => true,
-                'cart' => $cart,
-                'deliveryCharge' => $deliveryCharge,
+                'cart' => $cart->map( fn ( Cart $item ) => $this->presentCartItem( $item ) )->values(),
+                'deliveryCharge' => collect( $deliveryCharge )->map( fn ( $charge ) => [
+                    'id'     => (int) $charge->id,
+                    'area'   => $charge->area,
+                    'charge' => $charge->charge,
+                ] )->values(),
             ]
         );
+    }
+
+    /**
+     * Storefront cart and checkout only need identity, price, variant, and fulfillment fields.
+     *
+     * @return array<string, mixed>
+     */
+    private function presentCartItem( Cart $item ): array {
+        $product = $item->product;
+
+        return [
+            'id'                 => (int) $item->id,
+            'product_id'         => (int) $item->product_id,
+            'product_qty'        => (int) $item->product_qty,
+            'product_price'      => $item->product_price,
+            'profit_amount'      => $item->profit_amount ?? 0,
+            'totalproductprice'  => $item->totalproductprice ?? 0,
+            'tenant_id'          => $item->tenant_id,
+            'product'            => $product ? [
+                'id'                  => (int) $product->id,
+                'name'                => $product->name,
+                'slug'                => $product->slug,
+                'image'               => $product->image,
+                'is_physical_product' => $product->is_physical_product,
+            ] : null,
+            'cart_details'       => $item->cartDetails->map( function ( CartDetails $detail ) {
+                return [
+                    'id'              => (int) $detail->id,
+                    'qty'             => $detail->qty,
+                    'variant_id'      => $detail->variant_id,
+                    'unit_id'         => $detail->unit_id,
+                    'color'           => $this->cartOptionName( $detail->color ),
+                    'size'            => $this->cartOptionName( $detail->size ),
+                    'variant_label'   => $detail->variant_label,
+                    'variant_image'   => $detail->variant_image,
+                    'effective_price' => $detail->effective_price,
+                    'variant_options' => collect( $detail->variant_options ?? [] )->map( function ( $option ) {
+                        $option = (array) $option;
+
+                        return [
+                            'attribute_id'   => $option['attribute_id'] ?? null,
+                            'attribute_name' => $option['attribute_name'] ?? null,
+                            'value_id'       => $option['value_id'] ?? null,
+                            'value'          => $option['value'] ?? null,
+                        ];
+                    } )->values(),
+                    'unit'            => $detail->relationLoaded( 'unit' ) && $detail->unit
+                        ? [
+                            'id'        => (int) $detail->unit->id,
+                            'unit_name' => $detail->unit->unit_name ?? null,
+                        ]
+                        : null,
+                ];
+            } )->values(),
+        ];
+    }
+
+    private function cartOptionName( mixed $value ): ?string {
+        if ( $value === null || $value === '' ) {
+            return null;
+        }
+
+        if ( is_object( $value ) ) {
+            return $value->name ?? $value->color_name ?? $value->size_name ?? null;
+        }
+
+        if ( is_array( $value ) ) {
+            return $value['name'] ?? $value['color_name'] ?? $value['size_name'] ?? null;
+        }
+
+        return is_scalar( $value ) ? (string) $value : null;
     }
     public function deleteCart(Request $request)
     {

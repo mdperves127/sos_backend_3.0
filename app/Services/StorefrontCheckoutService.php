@@ -12,6 +12,7 @@ use App\Models\OrderDetails;
 use App\Models\PaymentGatewaySetting;
 use App\Models\PaymentStore;
 use App\Models\Product;
+use App\Models\ProductDetails;
 use App\Models\ProductVariant;
 use App\Models\Tenant;
 use App\Models\TenantCoupon;
@@ -181,8 +182,11 @@ class StorefrontCheckoutService
                 $productId = (int) ( $line['product_id'] ?? 0 );
                 $qty       = max( 1, (int) ( $line['qty'] ?? 1 ) );
                 $variantId = ProductVariantService::normalizeNullableId( $line['variant_id'] ?? null );
-                $merchantTenantId = $request->input( 'tenant_id' )
-                    ?: ( function_exists( 'tenant' ) && tenant() ? tenant()->id : null );
+                $merchantTenantId = self::lineMerchantTenantId(
+                    $line,
+                    $request->input( 'tenant_id' )
+                        ?: ( function_exists( 'tenant' ) && tenant() ? tenant()->id : null )
+                );
 
                 $product = $merchantTenantId
                     ? CrossTenantQueryService::getSingleRecordFromTenant(
@@ -211,6 +215,7 @@ class StorefrontCheckoutService
                 if ( ! empty( $line['cart_id'] ) ) {
                     $cartIds[] = (int) $line['cart_id'];
                 }
+                $line['merchant_tenant_id'] = $merchantTenantId;
                 $lines[] = $line;
             }
 
@@ -306,6 +311,17 @@ class StorefrontCheckoutService
             ], 400 );
         }
 
+        foreach ( $lines as $line ) {
+            $lineMerchantId = self::lineMerchantTenantId( (array) $line, $merchantTenantId );
+            if ( ! $lineMerchantId || ! Tenant::on( 'mysql' )->find( $lineMerchantId ) ) {
+                return response()->json( [
+                    'success' => false,
+                    'status'  => 400,
+                    'message' => 'Merchant tenant not found for one or more products.',
+                ], 400 );
+            }
+        }
+
         return [
             'customer'           => $customer,
             'form_data'          => $formData,
@@ -335,7 +351,6 @@ class StorefrontCheckoutService
         bool $paidOnline = false,
         ?int $userId = null
     ): JsonResponse {
-        $connectionName   = $prepared['connection_name'];
         $lines            = $prepared['lines'];
         $customer         = $prepared['customer'];
         $formData         = $prepared['form_data'];
@@ -351,34 +366,76 @@ class StorefrontCheckoutService
         $resolvedUserId   = $userId ?? $prepared['user_id'] ?? ( $isGuest ? null : auth()->id() );
 
         try {
-            $orderResult = DB::connection( $connectionName )->transaction( function () use (
-                $connectionName,
-                $lines,
+            $lineConnections = [];
+            foreach ( $lines as $line ) {
+                $lineMerchantId = self::lineMerchantTenantId( (array) $line, $merchantTenantId );
+                if ( ! $lineMerchantId ) {
+                    throw new \RuntimeException( 'Merchant tenant is required for this product.' );
+                }
+
+                if ( ! isset( $lineConnections[$lineMerchantId] ) ) {
+                    $merchantTenant = Tenant::on( 'mysql' )->find( $lineMerchantId );
+                    if ( ! $merchantTenant ) {
+                        throw new \RuntimeException( 'Merchant tenant not found.' );
+                    }
+                    $lineConnections[$lineMerchantId] = CrossTenantQueryService::connectionForTenant( $merchantTenant );
+                }
+
+                $productId = (int) ( $line['product_id'] ?? 0 );
+                $product   = Product::on( $lineConnections[$lineMerchantId] )
+                    ->where( 'id', $productId )
+                    ->where( 'status', 'active' )
+                    ->first();
+                if ( ! $product ) {
+                    throw new \RuntimeException( 'Product #' . $productId . ' is not available.' );
+                }
+            }
+
+            $groups = [];
+            foreach ( $lines as $line ) {
+                $lineMerchantId = self::lineMerchantTenantId( (array) $line, $merchantTenantId );
+                $groupKey       = $lineMerchantId . ':' . (int) ( $line['product_id'] ?? 0 );
+                $groups[$groupKey][] = $line;
+            }
+
+            $groupsByMerchant = [];
+            foreach ( $groups as $groupKey => $groupLines ) {
+                $lineMerchantId = explode( ':', $groupKey, 2 )[0];
+                $groupsByMerchant[$lineMerchantId][] = $groupLines;
+            }
+
+            $savedOrders     = [];
+            $couponLeft      = $discount;
+            $shippingLeft    = $shipping;
+            $deliveryApplied = false;
+            $couponApplied   = false;
+
+            foreach ( $groupsByMerchant as $lineMerchantId => $merchantGroups ) {
+                $lineConnection = $lineConnections[$lineMerchantId];
+                $merchantOrders = DB::connection( $lineConnection )->transaction( function () use (
+                $lineConnection,
+                $lineMerchantId,
+                $merchantGroups,
                 $customer,
                 $formData,
                 $delivery,
-                $subtotal,
-                $shipping,
-                $discount,
-                $total,
                 $paymentType,
                 $couponCtx,
                 $isGuest,
                 $merchantTenantId,
                 $paidOnline,
                 $resolvedUserId,
-                $digitalOnly
+                $digitalOnly,
+                &$couponLeft,
+                &$shippingLeft,
+                &$deliveryApplied,
+                &$couponApplied
             ) {
-                $groups          = collect( $lines )->groupBy( 'product_id' );
-                $savedOrders     = [];
-                $couponLeft      = $discount;
-                $shippingLeft    = $shipping;
-                $deliveryApplied = false;
-                $couponApplied   = false;
+                $savedOrders = [];
 
-                foreach ( $groups as $productId => $groupLines ) {
-                    $groupLines = $groupLines->values()->all();
-                    $product    = Product::on( $connectionName )->where( 'id', $productId )->where( 'status', 'active' )->first();
+                foreach ( $merchantGroups as $groupLines ) {
+                    $productId = (int) ( $groupLines[0]['product_id'] ?? 0 );
+                    $product    = Product::on( $lineConnection )->where( 'id', $productId )->where( 'status', 'active' )->first();
 
                     if ( ! $product ) {
                         throw new \RuntimeException( 'Product #' . $productId . ' is not available.' );
@@ -396,9 +453,9 @@ class StorefrontCheckoutService
                     $groupDue  = max( 0, round( $groupSubtotal + $groupShipping - $groupDiscount, 2 ) );
                     $groupPaid = $paidOnline ? $groupDue : 0.0;
 
-                    $orderId = self::generateUniqueOrderId( $connectionName );
+                    $orderId = self::generateUniqueOrderId( $lineConnection );
                     $order   = new Order();
-                    $order->setConnection( $connectionName );
+                    $order->setConnection( $lineConnection );
                     $order->order_id        = $orderId;
                     $order->user_id         = $isGuest ? null : $resolvedUserId;
                     $order->vendor_id       = $product->user_id;
@@ -451,20 +508,20 @@ class StorefrontCheckoutService
                         $order->coupon_code = $couponCtx['coupon']->code ?? null;
                     }
                     $order->order_media     = $isGuest ? 'website-guest' : 'website';
-                    $order->tenant_id       = function_exists( 'tenant' ) && tenant() ? tenant()->id : $merchantTenantId;
+                    $order->tenant_id       = function_exists( 'tenant' ) && tenant() ? tenant()->id : $lineMerchantId;
 
-                    if ( Schema::connection( $connectionName )->hasColumn( 'orders', 'form_data' ) ) {
+                    if ( Schema::connection( $lineConnection )->hasColumn( 'orders', 'form_data' ) ) {
                         $order->form_data = $formData;
                     }
-                    if ( Schema::connection( $connectionName )->hasColumn( 'orders', 'payment_type' ) ) {
+                    if ( Schema::connection( $lineConnection )->hasColumn( 'orders', 'payment_type' ) ) {
                         $order->payment_type = $paymentType;
                     }
 
                     $order->save();
 
                     foreach ( $groupLines as $line ) {
-                        self::createOrderDetail( $connectionName, $order, $line );
-                        self::decrementLineStock( $connectionName, $product, $line );
+                        self::createOrderDetail( $lineConnection, $order, $line );
+                        self::decrementLineStock( $lineConnection, $product, $line );
                     }
 
                     if ( $groupDiscount > 0 && ( $couponCtx['coupon'] ?? null ) instanceof TenantCoupon ) {
@@ -495,14 +552,19 @@ class StorefrontCheckoutService
                     ];
                 }
 
-                return [
-                    'orders'   => $savedOrders,
-                    'total'    => $total,
-                    'subtotal' => $subtotal,
-                    'shipping' => $shipping,
-                    'discount' => $discount,
-                ];
+                return $savedOrders;
             } );
+
+                $savedOrders = array_merge( $savedOrders, $merchantOrders );
+            }
+
+            $orderResult = [
+                'orders'   => $savedOrders,
+                'total'    => $total,
+                'subtotal' => $subtotal,
+                'shipping' => $shipping,
+                'discount' => $discount,
+            ];
         } catch ( \Throwable $e ) {
             return response()->json( [
                 'success' => false,
@@ -955,7 +1017,7 @@ class StorefrontCheckoutService
             }
 
             $cartIds[] = $cart->id;
-            $lines[]   = self::buildLinePayload( $item, $product, $variantId, $qty, $unitPrice, $cart->id, $detail->id );
+            $lines[]   = self::buildLinePayload( $item, $product, $variantId, $qty, $unitPrice, $cart->id, $detail->id, $merchantTenantId );
         }
 
         if ( $errors !== [] ) {
@@ -983,7 +1045,13 @@ class StorefrontCheckoutService
             $qty       = max( 1, (int) ( $item['qty'] ?? 1 ) );
             $variantId = ProductVariantService::normalizeNullableId( $item['variant_id'] ?? null );
 
-            $merchantTenantId = request()->input( 'tenant_id' ) ?: ( function_exists( 'tenant' ) && tenant() ? tenant()->id : null );
+            $merchantLookup = self::resolveGuestMerchantTenantId( $item, $productId );
+            if ( isset( $merchantLookup['error'] ) ) {
+                $errors["items.$index.product_id"] = [$merchantLookup['error']];
+                continue;
+            }
+
+            $merchantTenantId = $merchantLookup['tenant_id'];
             $product          = $merchantTenantId
                 ? CrossTenantQueryService::getSingleRecordFromTenant(
                     $merchantTenantId,
@@ -1014,7 +1082,7 @@ class StorefrontCheckoutService
                 continue;
             }
 
-            $lines[] = self::buildLinePayload( $item, $product, $variantId, $qty, $unitPrice, null, null );
+            $lines[] = self::buildLinePayload( $item, $product, $variantId, $qty, $unitPrice, null, null, $merchantTenantId );
         }
 
         if ( $errors !== [] ) {
@@ -1137,7 +1205,8 @@ class StorefrontCheckoutService
         int $qty,
         float $unitPrice,
         ?int $cartId,
-        ?int $cartDetailId
+        ?int $cartDetailId,
+        string|int|null $merchantTenantId = null
     ): array {
         $options = $item['variant_options'] ?? [];
         if ( is_string( $options ) ) {
@@ -1171,6 +1240,7 @@ class StorefrontCheckoutService
             'line_key'         => $item['line_key'] ?? ( ( $cartId ?: $product->id ) . '-' . ( $cartDetailId ?: $variantId ?: '0' ) ),
             'cart_id'          => $cartId,
             'cart_detail_id'   => $cartDetailId,
+            'merchant_tenant_id' => $merchantTenantId !== null && $merchantTenantId !== '' ? (string) $merchantTenantId : null,
             'product_id'       => (int) $product->id,
             'product_name'     => $item['product_name'] ?? $product->name,
             'qty'              => $qty,
@@ -1362,6 +1432,13 @@ class StorefrontCheckoutService
 
     private static function resolveMerchantTenantId( Request $request, array $lines ): string|int
     {
+        foreach ( $lines as $line ) {
+            $lineMerchantId = self::lineMerchantTenantId( (array) $line, null );
+            if ( $lineMerchantId ) {
+                return $lineMerchantId;
+            }
+        }
+
         if ( $request->filled( 'tenant_id' ) ) {
             return $request->input( 'tenant_id' );
         }
@@ -1375,6 +1452,71 @@ class StorefrontCheckoutService
         }
 
         return tenant()->id;
+    }
+
+    private static function lineMerchantTenantId( array $line, string|int|null $fallback ): ?string
+    {
+        $merchantTenantId = $line['merchant_tenant_id'] ?? null;
+        if ( $merchantTenantId !== null && $merchantTenantId !== '' ) {
+            return (string) $merchantTenantId;
+        }
+
+        $cartId = (int) ( $line['cart_id'] ?? 0 );
+        if ( $cartId > 0 ) {
+            $cartTenant = Cart::where( 'id', $cartId )->value( 'tenant_id' );
+            if ( $cartTenant ) {
+                return (string) $cartTenant;
+            }
+        }
+
+        $itemTenantId = $line['tenant_id'] ?? null;
+        if ( $itemTenantId !== null && $itemTenantId !== '' ) {
+            return (string) $itemTenantId;
+        }
+
+        return $fallback !== null && $fallback !== '' ? (string) $fallback : null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $item
+     * @return array{tenant_id: string|null}|array{error: string}
+     */
+    private static function resolveGuestMerchantTenantId( array $item, int $productId ): array
+    {
+        $requested = $item['merchant_tenant_id'] ?? $item['tenant_id'] ?? null;
+        if ( $requested !== null && $requested !== '' ) {
+            return ['tenant_id' => (string) $requested];
+        }
+
+        $storefront = function_exists( 'tenant' ) && tenant() ? tenant() : null;
+        if ( $storefront && ( $storefront->type ?? '' ) === 'dropshipper' && $productId > 0 ) {
+            $detailId = (int) ( $item['dropshipper_product_detail_id'] ?? 0 );
+            if ( $detailId > 0 ) {
+                $detailTenant = ProductDetails::where( 'id', $detailId )->where( 'status', 1 )->value( 'tenant_id' );
+                if ( $detailTenant ) {
+                    return ['tenant_id' => (string) $detailTenant];
+                }
+            }
+
+            $matches = ProductDetails::where( 'status', 1 )
+                ->where( 'product_id', $productId )
+                ->pluck( 'tenant_id' )
+                ->filter()
+                ->unique()
+                ->values();
+
+            if ( $matches->count() === 1 ) {
+                return ['tenant_id' => (string) $matches->first()];
+            }
+
+            if ( $matches->count() > 1 ) {
+                return ['error' => 'Product merchant is required.'];
+            }
+        }
+
+        $fallback = request()->input( 'tenant_id' ) ?: ( $storefront->id ?? null );
+
+        return ['tenant_id' => $fallback !== null && $fallback !== '' ? (string) $fallback : null];
     }
 
     private static function generateUniqueOrderId( string $connectionName ): string
