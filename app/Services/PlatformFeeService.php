@@ -17,8 +17,8 @@ use Illuminate\Support\Facades\Schema;
  *  - plan:       the dropshipper's active plan (subscriptions.dropship_fee_*) decides;
  *                no active plan or no plan fee configured => no fee
  *
- * The fee never exceeds the gross amount being settled, so it is only ever
- * withheld from the platform-held commission (no external debit).
+ * The fee never exceeds the gross commission. At delivery it is charged
+ * from the merchant wallet. A short merchant balance blocks delivery.
  */
 class PlatformFeeService {
 

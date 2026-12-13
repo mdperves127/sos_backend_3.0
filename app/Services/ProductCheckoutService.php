@@ -188,12 +188,26 @@ class ProductCheckoutService {
                 $totalAmount         = convertfloat( $cart->product_price ) * convertfloat( $totalqty );
                 $totaladvancepayment = $cart->advancepayment * $totalqty;
 
-                // Get delivery charge safely, default to 0 if not provided
+                // Dropshipper checkout uses the admin delivery charge for the selected area.
                 $deliveryCharge = isset($data['delivery_charge']['charge'])
                     ? $data['delivery_charge']['charge']
                     : (isset($data['delivery_charge']) && is_numeric($data['delivery_charge'])
                         ? $data['delivery_charge']
                         : 0);
+
+                if ( DeliveryChargeCatalog::isDropshipperStorefront() ) {
+                    $areaId = (int) ( $data['delivery_area_id'] ?? 0 );
+                    if ( $areaId > 0 ) {
+                        $adminCharge = DeliveryChargeCatalog::findActiveAdmin( $areaId );
+                        if ( ! $adminCharge ) {
+                            return response()->json( [
+                                'status'  => 422,
+                                'message' => 'Invalid delivery area',
+                            ], 422 );
+                        }
+                        $deliveryCharge = (float) $adminCharge->charge;
+                    }
+                }
 
                 $totalDue = ( $totalAmount + $deliveryCharge ) - $totaladvancepayment;
 

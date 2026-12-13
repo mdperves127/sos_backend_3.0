@@ -1408,6 +1408,20 @@ class ProductOrderService {
             }
 
             if ( $affiliateData->status !== 'success' && !self::creditDropshipperCommission( $order, $affiliateData ) ) {
+                if ( self::$commissionSettlementError === 'merchant_balance' ) {
+                    return response()->json( [
+                        'status'  => 400,
+                        'message' => 'Merchant balance is not enough to pay the platform fee. Recharge the merchant wallet before delivery.',
+                    ], 400 );
+                }
+
+                if ( self::$commissionSettlementError === 'merchant_missing' ) {
+                    return response()->json( [
+                        'status'  => 400,
+                        'message' => 'Merchant wallet was not found, so the platform fee cannot be charged and the order cannot be delivered.',
+                    ], 400 );
+                }
+
                 return response()->json( [
                     'status'  => 500,
                     'message' => 'Unable to credit dropshipper commission. Confirm the order has a valid dropshipper tenant.',
@@ -1490,57 +1504,116 @@ class ProductOrderService {
         return $media === '' || $media === 'null' || in_array( $media, ['dropshipper', 'Affiliator'], true );
     }
 
+    /** @var string|null merchant_balance|merchant_missing */
+    protected static ?string $commissionSettlementError = null;
+
     /**
      * Settle the dropshipper commission once: the pending balance row is locked, so repeated
      * status updates, retries and courier webhooks cannot credit (or charge the fee) twice.
+     * The platform fee is taken from the merchant wallet. The dropshipper receives the full commission.
      */
     protected static function creditDropshipperCommission( Order $order, PendingBalance $affiliateData ): bool {
+        self::$commissionSettlementError = null;
         $connection = $order->getConnectionName() ?: config( 'database.default' );
 
-        return DB::connection( $connection )->transaction( function () use ( $order, $affiliateData, $connection ) {
-            $pending = PendingBalance::on( $connection )->whereKey( $affiliateData->id )->lockForUpdate()->first();
+        try {
+            return DB::connection( $connection )->transaction( function () use ( $order, $affiliateData, $connection ) {
+                $pending = PendingBalance::on( $connection )->whereKey( $affiliateData->id )->lockForUpdate()->first();
 
-            if ( ! $pending || $pending->status === 'cancel' ) {
-                return false;
-            }
-
-            if ( $pending->status === 'success' ) {
-                return true;
-            }
-
-            $fee = PlatformFeeService::calculate( $order->tenant_id, (float) $pending->amount );
-
-            if ( $fee['gross'] > 0 ) {
-                $dropshipperTenant = Tenant::on( 'mysql' )->find( $order->tenant_id );
-                if ( ! $dropshipperTenant ) {
+                if ( ! $pending || $pending->status === 'cancel' ) {
                     return false;
                 }
 
+                if ( $pending->status === 'success' ) {
+                    return true;
+                }
+
+                $fee = PlatformFeeService::calculate( $order->tenant_id, (float) $pending->amount );
+                $dropshipperTenant = null;
+
+                if ( $fee['gross'] > 0 ) {
+                    $dropshipperTenant = Tenant::on( 'mysql' )->find( $order->tenant_id );
+                    if ( ! $dropshipperTenant ) {
+                        return false;
+                    }
+                }
+
                 DB::connection( 'mysql' )->transaction( function () use ( $dropshipperTenant, $fee, $order ) {
-                    if ( $fee['net'] > 0 ) {
-                        $dropshipperTenant->increment( 'balance', $fee['net'] );
+                    if ( $fee['amount'] > 0 ) {
+                        self::chargeMerchantPlatformFee( $order, (float) $fee['amount'] );
                     }
 
-                    $context = [
-                        'entity_type' => 'tenant',
-                        'tenant_id'   => $dropshipperTenant->id,
-                        'user_id'     => $order->affiliator_id,
-                    ];
+                    if ( $dropshipperTenant && $fee['gross'] > 0 ) {
+                        $dropshipperTenant->increment( 'balance', $fee['gross'] );
 
-                    PaymentHistoryService::store( uniqid(), $fee['gross'], 'My wallet', 'Product commission', '+', '', $dropshipperTenant->id, $context );
-
-                    if ( $fee['amount'] > 0 ) {
-                        PaymentHistoryService::store( uniqid(), $fee['amount'], 'My wallet', 'Platform fee (order ' . $order->order_id . ')', '-', '', $dropshipperTenant->id, $context );
+                        PaymentHistoryService::store(
+                            uniqid(),
+                            $fee['gross'],
+                            'My wallet',
+                            'Product commission',
+                            '+',
+                            '',
+                            $dropshipperTenant->id,
+                            [
+                                'entity_type' => 'tenant',
+                                'tenant_id'   => $dropshipperTenant->id,
+                                'user_id'     => $order->affiliator_id,
+                            ]
+                        );
                     }
                 } );
+
+                $snapshot = $fee;
+                $snapshot['net'] = $fee['gross'];
+                self::recordSettlementSnapshot( $order, $connection, $snapshot );
+
+                $pending->update( ['status' => 'success'] );
+
+                return true;
+            } );
+        } catch ( \RuntimeException $e ) {
+            if ( in_array( $e->getMessage(), ['merchant_balance', 'merchant_missing'], true ) ) {
+                self::$commissionSettlementError = $e->getMessage();
+                return false;
             }
 
-            self::recordSettlementSnapshot( $order, $connection, $fee );
+            throw $e;
+        }
+    }
 
-            $pending->update( ['status' => 'success'] );
+    /**
+     * Debit the merchant tenant wallet for the platform fee. Throws when the wallet cannot cover it.
+     */
+    protected static function chargeMerchantPlatformFee( Order $order, float $amount ): void {
+        $merchantId = function_exists( 'tenant' ) && tenant() ? tenant()->id : null;
+        $merchant   = $merchantId
+            ? Tenant::on( 'mysql' )->whereKey( $merchantId )->lockForUpdate()->first()
+            : null;
 
-            return true;
-        } );
+        if ( ! $merchant ) {
+            throw new \RuntimeException( 'merchant_missing' );
+        }
+
+        if ( (float) $merchant->balance < $amount ) {
+            throw new \RuntimeException( 'merchant_balance' );
+        }
+
+        $merchant->decrement( 'balance', $amount );
+
+        PaymentHistoryService::store(
+            uniqid(),
+            $amount,
+            'My wallet',
+            'Platform fee (order ' . $order->order_id . ')',
+            '-',
+            '',
+            $merchant->id,
+            [
+                'entity_type' => 'tenant',
+                'tenant_id'   => $merchant->id,
+                'user_id'     => $order->vendor_id,
+            ]
+        );
     }
 
     /**

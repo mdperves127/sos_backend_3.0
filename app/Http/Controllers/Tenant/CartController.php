@@ -370,7 +370,9 @@ class CartController extends Controller
 
         $cart = $this->enrichCartVariantData( $cart );
 
-        $deliveryCharge = DeliveryCharge::where('status', 'active')->select('id', 'area', 'charge')->get();
+        $deliveryCharge = $this->isDropshipperStorefront()
+            ? \App\Services\DeliveryChargeCatalog::adminCharges( true )
+            : DeliveryCharge::where( 'status', 'active' )->select( 'id', 'area', 'charge' )->get();
         return response()->json(
             [
                 'message' => 'Cart fetched successfully',

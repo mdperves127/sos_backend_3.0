@@ -6,6 +6,7 @@ use App\Enums\Status;
 use App\Helper\RedirectHelper;
 use App\Models\Cart;
 use App\Models\DeliveryCharge;
+use App\Services\DeliveryChargeCatalog;
 use App\Models\Order;
 use App\Models\OrderDetails;
 use App\Models\PaymentGatewaySetting;
@@ -838,10 +839,12 @@ class StorefrontCheckoutService
             return ['error' => 'Invalid delivery area'];
         }
 
-        $row = DeliveryCharge::query()
-            ->where( 'id', $id )
-            ->where( 'status', 'active' )
-            ->first();
+        $row = DeliveryChargeCatalog::isDropshipperStorefront()
+            ? DeliveryChargeCatalog::findActiveAdmin( $id )
+            : DeliveryCharge::query()
+                ->where( 'id', $id )
+                ->where( 'status', 'active' )
+                ->first();
 
         if ( ! $row ) {
             return ['error' => 'Invalid delivery area'];

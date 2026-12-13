@@ -630,15 +630,8 @@ class CartController extends Controller {
                 $this->attachVariantMetaToCartDetails( $product, $cart->cartDetails );
             }
 
-            // Step 4: Get delivery charge and courier credentials from product's tenant database
-            $deliverCredential = CrossTenantQueryService::queryTenant(
-                $productTenant,
-                DeliveryCharge::class,
-                function ( $query ) use ( $cart ) {
-                    $query->where( 'vendor_id', $cart->vendor_id )
-                        ->select( 'id', 'area', 'charge' );
-                }
-            );
+            // Dropshipper product checkout uses admin delivery charges.
+            $deliverCredential = \App\Services\DeliveryChargeCatalog::adminCharges( true );
 
             // Step 5: Get courier credentials from product's tenant database
             $courier = CrossTenantQueryService::queryTenant(

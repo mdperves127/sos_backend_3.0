@@ -3,6 +3,7 @@
 use App\Http\Controllers\Admin\RolePermissionController;
 use App\Http\Controllers\Admin\UserRegisterChartController;
 use App\Http\Controllers\API\Admin\AdminAdvertiseController;
+use App\Http\Controllers\API\Admin\AdminDeliveryChargeController;
 use App\Http\Controllers\API\Admin\AddonController;
 use App\Http\Controllers\API\Admin\AssignController;
 use App\Http\Controllers\API\Admin\BankController;
@@ -246,6 +247,15 @@ Route::middleware( ['adminDatabase', 'adminAuth', 'isAPIAdmin'] )->group( functi
         Route::resource('web-rating', WebRatingController::class);
 
         // front end settings update
+        Route::prefix( 'admin/delivery-charge' )->group( function () {
+            Route::get( '/', [AdminDeliveryChargeController::class, 'index'] );
+            Route::post( 'store', [AdminDeliveryChargeController::class, 'store'] );
+            Route::get( 'edit/{id}', [AdminDeliveryChargeController::class, 'edit'] );
+            Route::post( 'update/{id}', [AdminDeliveryChargeController::class, 'update'] );
+            Route::delete( 'delete/{id}', [AdminDeliveryChargeController::class, 'destroy'] );
+            Route::get( 'status/{id}', [AdminDeliveryChargeController::class, 'status'] );
+        } );
+
         Route::get( '/settings', [SettingsController::class, 'index'] );
         Route::post( '/settings-update/{id}', [SettingsController::class, 'update'] );
 
