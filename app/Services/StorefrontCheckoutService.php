@@ -12,11 +12,14 @@ use App\Models\OrderDetails;
 use App\Models\PaymentGatewaySetting;
 use App\Models\PaymentStore;
 use App\Models\Product;
+use App\Models\PendingBalance;
 use App\Models\ProductDetails;
 use App\Models\ProductVariant;
 use App\Models\Tenant;
 use App\Models\TenantCoupon;
+use App\Models\User;
 use App\Service\Vendor\ProductVariantService;
+use App\Services\CrossTenantQueryService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -28,6 +31,71 @@ use Illuminate\Support\Facades\Validator;
  */
 class StorefrontCheckoutService
 {
+    public static function storefrontOrderMedia( bool $isGuest ): string
+    {
+        if ( DeliveryChargeCatalog::isDropshipperStorefront() ) {
+            return $isGuest ? 'dropshipper-website-guest' : 'dropshipper-website';
+        }
+
+        return $isGuest ? 'website-guest' : 'website';
+    }
+
+    public static function isDropshipperWebsiteMedia( ?string $media ): bool
+    {
+        return in_array( (string) $media, ['dropshipper-website', 'dropshipper-website-guest'], true );
+    }
+
+    public static function dropshipperOwnerUserId( string|int|null $tenantId = null ): int
+    {
+        if ( function_exists( 'tenant' ) && tenant() && ( $tenantId === null || (string) tenant()->id === (string) $tenantId ) ) {
+            $id = (int) User::query()->where( 'role_type', 'admin' )->orderBy( 'id' )->value( 'id' );
+            if ( $id > 0 ) {
+                return $id;
+            }
+        }
+
+        if ( $tenantId ) {
+            $owner = CrossTenantQueryService::getSingleRecordFromTenant(
+                $tenantId,
+                User::class,
+                function ( $query ) {
+                    $query->where( 'role_type', 'admin' )->orderBy( 'id' );
+                }
+            );
+            $id = (int) ( $owner->id ?? 0 );
+            if ( $id > 0 ) {
+                return $id;
+            }
+        }
+
+        $id = (int) User::query()->orderBy( 'id' )->value( 'id' );
+
+        return $id > 0 ? $id : 1;
+    }
+
+    public static function ensureDropshipperWebsiteOrderMedia( string $connection ): void
+    {
+        static $done = [];
+        if ( isset( $done[$connection] ) ) {
+            return;
+        }
+        $done[$connection] = true;
+
+        if ( ! Schema::connection( $connection )->hasColumn( 'orders', 'order_media' ) ) {
+            return;
+        }
+
+        $column = DB::connection( $connection )->select( "SHOW COLUMNS FROM `orders` LIKE 'order_media'" );
+        $type   = strtolower( (string) ( $column[0]->Type ?? '' ) );
+        if ( $type === '' || ! str_contains( $type, 'enum' ) || str_contains( $type, 'dropshipper-website' ) ) {
+            return;
+        }
+
+        DB::connection( $connection )->statement(
+            "ALTER TABLE `orders` MODIFY `order_media` ENUM('Affiliator','Direct','Woocommerce','website','website-guest','dropshipper','dropshipper-website','dropshipper-website-guest') NULL"
+        );
+    }
+
     public static function isModernPayload( Request $request ): bool
     {
         return $request->has( 'items' )
@@ -502,7 +570,17 @@ class StorefrontCheckoutService
                         'cart_id'        => $line['cart_id'] ?? null,
                         'cart_detail_id' => $line['cart_detail_id'] ?? null,
                     ], $groupLines );
-                    $order->afi_amount      = 0;
+                    $dropshipperWebsite = DeliveryChargeCatalog::isDropshipperStorefront();
+                    $commission         = $dropshipperWebsite
+                        ? self::dropshipperWebsiteCommission( $product, (string) $lineMerchantId, $groupQty )
+                        : 0.0;
+                    $order->afi_amount      = $commission;
+                    $order->affiliator_id   = $commission > 0
+                        ? self::dropshipperOwnerUserId( tenant()?->id )
+                        : 0;
+                    if ( $dropshipperWebsite && Schema::connection( $lineConnection )->hasColumn( 'orders', 'profit_amount' ) ) {
+                        $order->profit_amount = $commission;
+                    }
                     $order->product_amount  = $groupSubtotal;
                     $order->due_amount      = $paidOnline ? 0 : $groupDue;
                     $order->paid_amount     = $groupPaid;
@@ -517,7 +595,8 @@ class StorefrontCheckoutService
                     if ( $groupDiscount > 0 ) {
                         $order->coupon_code = $couponCtx['coupon']->code ?? null;
                     }
-                    $order->order_media     = $isGuest ? 'website-guest' : 'website';
+                    self::ensureDropshipperWebsiteOrderMedia( $lineConnection );
+                    $order->order_media     = self::storefrontOrderMedia( $isGuest );
                     $order->tenant_id       = function_exists( 'tenant' ) && tenant() ? tenant()->id : $lineMerchantId;
 
                     if ( Schema::connection( $lineConnection )->hasColumn( 'orders', 'form_data' ) ) {
@@ -528,6 +607,10 @@ class StorefrontCheckoutService
                     }
 
                     $order->save();
+
+                    if ( $commission > 0 ) {
+                        self::createDropshipperWebsitePendingBalance( $lineConnection, $order, $commission );
+                    }
 
                     foreach ( $groupLines as $line ) {
                         self::createOrderDetail( $lineConnection, $order, $line );
@@ -686,7 +769,7 @@ class StorefrontCheckoutService
             'tenant_id'            => $prepared['merchant_tenant_id'],
             'storefront_tenant_id' => $storefrontTenantId,
             'placing_tenant_id'    => $storefrontTenantId,
-            'order_media'          => $isGuest ? 'website-guest' : 'website',
+            'order_media'          => self::storefrontOrderMedia( $isGuest ),
             'coupon_id'            => $coupon?->id,
             'coupon_discount'      => (float) $prepared['discount'],
             'customer'             => [
@@ -730,7 +813,7 @@ class StorefrontCheckoutService
                     'trxid'           => $trx,
                     'status'          => 'pending',
                     'last_status'     => 'pending',
-                    'order_media'     => $isGuest ? 'website-guest' : 'website',
+                    'order_media'     => self::storefrontOrderMedia( $isGuest ),
                     'payment_type'    => 'checkout',
                     'info'            => $info,
                 ] );
@@ -740,7 +823,7 @@ class StorefrontCheckoutService
                     'trxid'           => $trx,
                     'status'          => 'pending',
                     'last_status'     => 'pending',
-                    'order_media'     => $isGuest ? 'website-guest' : 'website',
+                    'order_media'     => self::storefrontOrderMedia( $isGuest ),
                     'payment_type'    => 'checkout',
                     'info'            => $info,
                 ] );
@@ -1620,6 +1703,41 @@ class StorefrontCheckoutService
         } while ( $exists );
 
         return $orderId;
+    }
+
+    private static function dropshipperWebsiteCommission( Product $product, string $merchantTenantId, int $qty ): float
+    {
+        $detail = ProductDetails::query()
+            ->where( 'product_id', $product->id )
+            ->where( 'tenant_id', $merchantTenantId )
+            ->where( 'status', 1 )
+            ->first();
+
+        if ( ! $detail ) {
+            $detail = ProductDetails::query()
+                ->where( 'product_id', $product->id )
+                ->where( 'status', 1 )
+                ->first();
+        }
+
+        return round( DropshipperPricingService::unitMargin( $product, $detail ) * max( 1, $qty ), 2 );
+    }
+
+    private static function createDropshipperWebsitePendingBalance( string $connection, Order $order, float $commission ): void
+    {
+        if ( $commission <= 0 || ! Schema::connection( $connection )->hasTable( 'pending_balances' ) ) {
+            return;
+        }
+
+        $pending = new PendingBalance();
+        $pending->setConnection( $connection );
+        $pending->affiliator_id = (int) ( $order->affiliator_id ?: self::dropshipperOwnerUserId( $order->tenant_id ) );
+        $pending->product_id    = $order->product_id;
+        $pending->order_id      = $order->id;
+        $pending->qty           = $order->qty ?? 0;
+        $pending->amount        = $commission;
+        $pending->status        = Status::Pending->value;
+        $pending->save();
     }
 
     private static function nullableEmail( mixed $email ): ?string

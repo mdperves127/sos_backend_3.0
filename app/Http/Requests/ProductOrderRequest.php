@@ -107,11 +107,20 @@ class ProductOrderRequest extends FormRequest {
     }
 
     private function isDirectWebsiteOrder( Order $order ): bool {
-        return in_array(
-            (string) ( $order->order_media ?? '' ),
-            ['website', 'website-guest', 'Direct'],
-            true
-        );
+        $media = (string) ( $order->order_media ?? '' );
+
+        if ( \App\Services\StorefrontCheckoutService::isDropshipperWebsiteMedia( $media ) ) {
+            return false;
+        }
+
+        if ( in_array( $media, ['website', 'website-guest'], true ) && $order->tenant_id ) {
+            $tenant = \App\Models\Tenant::on( 'mysql' )->find( $order->tenant_id );
+            if ( $tenant && ( $tenant->type ?? null ) === 'dropshipper' ) {
+                return false;
+            }
+        }
+
+        return in_array( $media, ['website', 'website-guest', 'Direct'], true );
     }
 
     public function failedValidation( Validator $validator ) {

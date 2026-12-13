@@ -11,10 +11,12 @@ use App\Models\OrderDetails;
 use App\Models\PendingBalance;
 use App\Models\Product;
 use App\Models\ProductBundle;
+use App\Models\ProductDetails;
 use App\Models\ProductVariant;
 use App\Service\Vendor\ProductVariantService;
 use App\Models\User;
 use App\Models\WoocommerceCredential;
+use App\Services\CrossTenantQueryService;
 use App\Services\PathaoService;
 use Exception;
 use GuzzleHttp\Client;
@@ -1395,10 +1397,10 @@ class ProductOrderService {
 
     static function deliveredOrder( $order ) {
 
-        $dropshipperMedia = $order->order_media === null
-            || in_array( $order->order_media, ['dropshipper', 'Affiliator'], true );
+        self::ensureDropshipperWebsiteCommission( $order );
+        $order->refresh();
 
-        if ( $dropshipperMedia && self::orderHasDropshipperCommission( $order ) ) {
+        if ( self::isDropshipperOrderMedia( $order ) && self::orderHasDropshipperCommission( $order ) ) {
             $affiliateData = self::orderPendingBalance( $order );
             if ( !$affiliateData ) {
                 return response()->json( [
@@ -1491,17 +1493,95 @@ class ProductOrderService {
     }
 
     protected static function isDirectWebsiteOrderMedia( Order $order ): bool {
-        return in_array(
-            (string) ( $order->order_media ?? '' ),
-            ['website', 'website-guest', 'Direct'],
-            true
-        );
+        $media = (string) ( $order->order_media ?? '' );
+
+        if ( self::isDropshipperWebsiteOrder( $order ) ) {
+            return false;
+        }
+
+        return in_array( $media, ['website', 'website-guest', 'Direct'], true );
     }
 
     protected static function isDropshipperOrderMedia( Order $order ): bool {
         $media = (string) ( $order->order_media ?? '' );
 
+        if ( self::isDropshipperWebsiteOrder( $order ) ) {
+            return true;
+        }
+
         return $media === '' || $media === 'null' || in_array( $media, ['dropshipper', 'Affiliator'], true );
+    }
+
+    protected static function isDropshipperWebsiteOrder( Order $order ): bool {
+        $media = (string) ( $order->order_media ?? '' );
+
+        if ( StorefrontCheckoutService::isDropshipperWebsiteMedia( $media ) ) {
+            return true;
+        }
+
+        return in_array( $media, ['website', 'website-guest'], true )
+            && self::orderTenantIsDropshipper( $order );
+    }
+
+    /** @var array<string, bool> */
+    protected static array $dropshipperTenantCache = [];
+
+    protected static function orderTenantIsDropshipper( Order $order ): bool {
+        $tenantId = (string) ( $order->tenant_id ?? '' );
+        if ( $tenantId === '' ) {
+            return false;
+        }
+
+        if ( ! array_key_exists( $tenantId, self::$dropshipperTenantCache ) ) {
+            $tenant = Tenant::on( 'mysql' )->find( $tenantId );
+            self::$dropshipperTenantCache[$tenantId] = $tenant && ( $tenant->type ?? null ) === 'dropshipper';
+        }
+
+        return self::$dropshipperTenantCache[$tenantId];
+    }
+
+    /**
+     * Older dropshipper storefront orders were saved as website media with no commission.
+     * Rebuild the margin and pending balance so delivery can charge the platform fee.
+     */
+    protected static function ensureDropshipperWebsiteCommission( Order $order ): void {
+        if ( ! self::isDropshipperWebsiteOrder( $order ) ) {
+            return;
+        }
+
+        if ( self::orderHasDropshipperCommission( $order ) ) {
+            return;
+        }
+
+        $product = Product::on( $order->getConnectionName() ?: config( 'database.default' ) )
+            ->find( $order->product_id );
+        if ( ! $product || ! $order->tenant_id ) {
+            return;
+        }
+
+        $detail = CrossTenantQueryService::getSingleRecordFromTenant(
+            $order->tenant_id,
+            ProductDetails::class,
+            function ( $query ) use ( $order ) {
+                $query->where( 'product_id', $order->product_id )->where( 'status', 1 );
+            }
+        );
+
+        $commission = round(
+            DropshipperPricingService::unitMargin( $product, $detail ) * max( 1, (int) ( $order->qty ?? 1 ) ),
+            2
+        );
+        if ( $commission <= 0 ) {
+            return;
+        }
+
+        $order->afi_amount    = $commission;
+        $order->affiliator_id = (int) ( $order->affiliator_id ?: StorefrontCheckoutService::dropshipperOwnerUserId( $order->tenant_id ) );
+        if ( Schema::connection( $order->getConnectionName() ?: config( 'database.default' ) )->hasColumn( 'orders', 'profit_amount' )
+            && (float) ( $order->profit_amount ?? 0 ) <= 0 ) {
+            $order->profit_amount = $commission;
+        }
+        $order->save();
     }
 
     /** @var string|null merchant_balance|merchant_missing */

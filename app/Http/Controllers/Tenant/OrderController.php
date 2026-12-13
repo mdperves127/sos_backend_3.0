@@ -81,7 +81,7 @@ class OrderController extends Controller
                 $prepared['items'],
                 $prepared['payable'],
                 0,
-                'website-guest',
+                StorefrontCheckoutService::storefrontOrderMedia( true ),
                 $couponContext,
                 is_array( $shippingTemplate ) ? $shippingTemplate : (array) $shippingTemplate
             );
@@ -215,7 +215,7 @@ class OrderController extends Controller
                 $paymentType,
                 $tenantId,
                 null,
-                'website-guest',
+                StorefrontCheckoutService::storefrontOrderMedia( true ),
                 $couponApplied ? null : $couponContext['coupon'],
                 $couponApplied ? 0 : $couponContext['discount']
             );
@@ -340,7 +340,7 @@ class OrderController extends Controller
                 $prepared['items'],
                 $prepared['payable'],
                 (int) $user->id,
-                'website',
+                StorefrontCheckoutService::storefrontOrderMedia( false ),
                 $couponContext,
                 is_array( $shippingTemplate ) ? $shippingTemplate : (array) $shippingTemplate
             );
@@ -406,7 +406,7 @@ class OrderController extends Controller
                 $paymentType,
                 $cart->tenant_id,
                 null,
-                'website',
+                StorefrontCheckoutService::storefrontOrderMedia( false ),
                 $couponApplied ? null : $couponContext['coupon'],
                 $couponApplied ? 0 : $couponContext['discount']
             );

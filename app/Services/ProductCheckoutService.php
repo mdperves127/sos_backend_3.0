@@ -163,8 +163,11 @@ class ProductCheckoutService {
                     $status = Status::Hold->value;
                 }
 
-                $isDirectWebsiteOrder = $userid <= 0
-                    || in_array( $orderMedia, ['website', 'website-guest'], true );
+                $isDropshipperWebsite = StorefrontCheckoutService::isDropshipperWebsiteMedia( $orderMedia );
+                $isDirectWebsiteOrder = ! $isDropshipperWebsite && (
+                    $userid <= 0
+                    || in_array( $orderMedia, ['website', 'website-guest'], true )
+                );
 
                 if ( $orderMedia === 'website-guest' ) {
                     $afi_amount = 0;
@@ -177,7 +180,10 @@ class ProductCheckoutService {
 
                 // Dropshipper storefront only — merchant website/guest stays pending/hold
                 if (
-                    in_array( $orderMedia, ['website', 'website-guest'], true )
+                    (
+                        in_array( $orderMedia, ['website', 'website-guest'], true )
+                        || $isDropshipperWebsite
+                    )
                     && function_exists( 'tenant' )
                     && tenant()
                     && ( tenant()->type ?? null ) === 'dropshipper'
@@ -230,7 +236,9 @@ class ProductCheckoutService {
                 $order->order_id            = $orderId;
                 $order->user_id             = $customerUserId;
                 $order->vendor_id           = $product->user_id;
-                $order->affiliator_id       = $afi_amount > 0 ? $userid : 0;
+                $order->affiliator_id       = $afi_amount > 0
+                    ? ( $userid > 0 ? $userid : StorefrontCheckoutService::dropshipperOwnerUserId( $resolvedPlacingTenantId ) )
+                    : 0;
                 $order->product_id          = $product->id;
                 $order->name                = $data['name'];
                 $order->phone               = $data['phone'];
@@ -280,6 +288,9 @@ class ProductCheckoutService {
                     $order->coupon_code   = $tenantCoupon->code;
                 }
                 if ( $orderMedia !== null && $orderMedia !== '' ) {
+                    if ( StorefrontCheckoutService::isDropshipperWebsiteMedia( $orderMedia ) ) {
+                        StorefrontCheckoutService::ensureDropshipperWebsiteOrderMedia( $connectionName );
+                    }
                     $order->order_media = $orderMedia;
                 }
                 if ( $resolvedPlacingTenantId ) {
@@ -662,14 +673,18 @@ class ProductCheckoutService {
             }
         }
 
-        $isDirectWebsiteOrder = $userid <= 0
-            || in_array( $orderMedia, ['website', 'website-guest'], true );
+        $isDropshipperWebsite = StorefrontCheckoutService::isDropshipperWebsiteMedia( $orderMedia );
+        $isDirectWebsiteOrder = ! $isDropshipperWebsite && (
+            $userid <= 0
+            || in_array( $orderMedia, ['website', 'website-guest'], true )
+        );
+        $pendingUserId = $userid > 0 ? $userid : (int) ( $order->affiliator_id ?? 0 );
 
-        if ( ! $isDirectWebsiteOrder && $userid > 0 && $afi_amount > 0 ) {
+        if ( ! $isDirectWebsiteOrder && $pendingUserId > 0 && $afi_amount > 0 ) {
             try {
                 $pending = new PendingBalance();
                 $pending->setConnection( $connectionName );
-                $pending->affiliator_id = $userid;
+                $pending->affiliator_id = $pendingUserId;
                 $pending->product_id    = $product->id;
                 $pending->order_id      = $order->id;
                 $pending->qty           = $totalqty;
@@ -694,7 +709,7 @@ class ProductCheckoutService {
         string|int|null $merchantTenantId,
         $productId
     ): ?object {
-        if ( ! in_array( $orderMedia, ['dropshipper', 'Affiliator'], true ) ) {
+        if ( ! in_array( $orderMedia, ['dropshipper', 'Affiliator', 'dropshipper-website', 'dropshipper-website-guest'], true ) ) {
             return null;
         }
 
