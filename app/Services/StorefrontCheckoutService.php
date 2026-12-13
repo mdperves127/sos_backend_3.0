@@ -1151,24 +1151,70 @@ class StorefrontCheckoutService
 
     private static function productHasVariants( object $product, string|int|null $merchantTenantId = null ): bool
     {
-        if ( is_array( $product->variants ?? null ) && $product->variants !== [] ) {
-            return true;
+        $jsonVariants = $product->variants ?? null;
+        if ( is_string( $jsonVariants ) ) {
+            $decoded = json_decode( $jsonVariants, true );
+            $jsonVariants = is_array( $decoded ) ? $decoded : null;
         }
 
+        // Default catalog rows can exist with no Color/Size options. The storefront
+        // does not ask the shopper to pick those, so guest checkout must not require a variant id.
+        if ( is_array( $jsonVariants ) && $jsonVariants !== [] ) {
+            foreach ( $jsonVariants as $variant ) {
+                if ( self::variantHasSelectableOptions( (array) $variant ) ) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        $rows = collect();
         if ( $merchantTenantId ) {
             $tenant = Tenant::on( 'mysql' )->find( $merchantTenantId );
             if ( $tenant ) {
                 $connection = CrossTenantQueryService::connectionForTenant( $tenant );
-
-                return DB::connection( $connection )
+                $rows = DB::connection( $connection )
                     ->table( 'product_variants' )
                     ->where( 'product_id', $product->id )
                     ->whereNull( 'deleted_at' )
-                    ->exists();
+                    ->get();
+            }
+        } else {
+            $rows = ProductVariant::where( 'product_id', $product->id )->get();
+        }
+
+        foreach ( $rows as $row ) {
+            if ( self::variantHasSelectableOptions( (array) $row ) ) {
+                return true;
             }
         }
 
-        return ProductVariant::where( 'product_id', $product->id )->exists();
+        return false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $variant
+     */
+    private static function variantHasSelectableOptions( array $variant ): bool
+    {
+        $options = $variant['options'] ?? [];
+        if ( is_string( $options ) ) {
+            $decoded = json_decode( $options, true );
+            $options = is_array( $decoded ) ? $decoded : [];
+        }
+
+        if ( is_array( $options ) ) {
+            foreach ( $options as $option ) {
+                $option = (array) $option;
+                $value  = trim( (string) ( $option['value'] ?? $option['value_id'] ?? '' ) );
+                if ( $value !== '' ) {
+                    return true;
+                }
+            }
+        }
+
+        return ! empty( $variant['color_id'] ) || ! empty( $variant['size_id'] );
     }
 
     private static function variantExists( int $productId, int $variantId, string|int|null $merchantTenantId = null ): bool
