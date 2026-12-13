@@ -1676,9 +1676,7 @@ class MerchantFrontendController extends Controller
     }
 
     public function orders() {
-        $orders = Order::where('user_id', auth()->id())->where('tenant_id', tenant()->id)
-            ->with( 'product:id,name,slug,image', 'productrating' )
-            ->get();
+        $orders = $this->customerOrders();
 
         $reviewedProductIds = ProductRating::where( 'user_id', auth()->id() )->pluck( 'product_id' );
         $eligibleStatuses   = \App\Http\Requests\TenantProductReviewRequest::PURCHASE_STATUSES;
@@ -1698,18 +1696,84 @@ class MerchantFrontendController extends Controller
         } );
 
         $all_order = $orders->count();
-        $pending_order = $orders->where('status', 'pending')->count();
+        $pending_order = $orders->filter( function ( $order ) {
+            return in_array( $order->status, [
+                'pending',
+                \App\Enums\Status::WaitingForDropshipperApproval->value,
+            ], true );
+        } )->count();
         $processing_order = $orders->where('status', 'processing')->count();
         $completed_order = $orders->where('status', 'completed')->count();
         $cancelled_order = $orders->where('status', 'cancelled')->count();
         return response()->json([
-            'orders' => $orders,
+            'orders' => $orders->values(),
             'all_order' => $all_order,
             'pending_order' => $pending_order,
             'processing_order' => $processing_order,
             'completed_order' => $completed_order,
             'cancelled_order' => $cancelled_order
         ]);
+    }
+
+    /**
+     * Merchant storefront orders live in the current tenant database.
+     * Dropshipper storefront orders are written into each merchant database.
+     */
+    private function customerOrders() {
+        $userId = auth()->id();
+        $storefrontTenantId = tenant()->id;
+
+        if ( ( tenant()->type ?? null ) !== 'dropshipper' ) {
+            return Order::where( 'user_id', $userId )
+                ->where( 'tenant_id', $storefrontTenantId )
+                ->with( 'product:id,name,slug,image', 'productrating' )
+                ->latest()
+                ->get();
+        }
+
+        $orders = collect();
+        $merchantIds = ProductDetails::query()
+            ->pluck( 'tenant_id' )
+            ->filter()
+            ->unique()
+            ->values();
+
+        foreach ( $merchantIds as $merchantId ) {
+            $connectionName = $this->configureMerchantConnection( (string) $merchantId );
+            if ( ! $connectionName ) {
+                continue;
+            }
+
+            try {
+                $rows = Order::on( $connectionName )
+                    ->where( 'user_id', $userId )
+                    ->where( function ( $query ) use ( $storefrontTenantId ) {
+                        $query->where( 'tenant_id', $storefrontTenantId )
+                            ->orWhereNull( 'tenant_id' );
+                    } )
+                    ->with( 'productrating' )
+                    ->get();
+
+                $products = Product::on( $connectionName )
+                    ->whereIn( 'id', $rows->pluck( 'product_id' )->filter()->unique()->values() )
+                    ->get( ['id', 'name', 'slug', 'image'] )
+                    ->keyBy( 'id' );
+            } catch ( \Throwable $e ) {
+                \Log::warning( 'dropshipper.customer_orders_query_failed', [
+                    'merchant_tenant_id' => (string) $merchantId,
+                    'message'            => $e->getMessage(),
+                ] );
+                continue;
+            }
+
+            foreach ( $rows as $order ) {
+                $order->setRelation( 'product', $products->get( $order->product_id ) );
+                $order->merchant_tenant_id = (string) $merchantId;
+                $orders->push( $order );
+            }
+        }
+
+        return $orders->sortByDesc( 'created_at' )->values();
     }
 
     public function contact(Request $request) {
