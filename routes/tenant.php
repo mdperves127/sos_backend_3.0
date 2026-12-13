@@ -95,6 +95,7 @@ use App\Http\Controllers\Tenant\MerchantDashboardController;
 use App\Http\Controllers\Tenant\TenantDashboardController;
 use App\Http\Controllers\Tenant\TenantEmployeeController;
 use App\Http\Controllers\Tenant\ProductReviewController;
+use App\Http\Controllers\Tenant\TenantReputationController;
 use App\Http\Controllers\BuySubscription;
 use App\Http\Controllers\Tenant\SubscriptionPackageController;
 use App\Http\Controllers\Tenant\NcategoryController;
@@ -213,6 +214,15 @@ Route::middleware( [
         } );
         Route::get( 'shop-info', [ProfileController::class, 'shopInfo'] );
         Route::post( 'shop-info-update', [ProfileController::class, 'shopInfoUpdate'] );
+
+        Route::prefix( 'tenant-reputation' )->group( function () {
+            Route::get( '/', [TenantReputationController::class, 'profile'] );
+            Route::get( 'reviews', [TenantReputationController::class, 'reviews'] );
+            Route::get( 'order-reviews', [TenantReputationController::class, 'orderReviews'] );
+            Route::post( 'order-reviews', [TenantReputationController::class, 'store'] );
+            Route::get( 'partner/{tenantId}', [TenantReputationController::class, 'partner'] );
+            Route::get( 'partner/{tenantId}/reviews', [TenantReputationController::class, 'partnerReviews'] );
+        } );
 
         Route::get( 'custom-domain/status', [CustomDomainController::class, 'status'] );
 
