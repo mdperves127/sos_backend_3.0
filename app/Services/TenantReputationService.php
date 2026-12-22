@@ -32,7 +32,7 @@ class TenantReputationService
             $table->string( 'reviewer_tenant_id' );
             $table->string( 'reviewed_tenant_id' );
             $table->string( 'reviewer_role', 20 );
-            $table->unsignedTinyInteger( 'rating' );
+            $table->decimal( 'rating', 3, 2 );
             $table->unsignedTinyInteger( 'product_quality' )->nullable();
             $table->unsignedTinyInteger( 'shipping_processing' )->nullable();
             $table->unsignedTinyInteger( 'payment_reliability' )->nullable();
@@ -94,7 +94,6 @@ class TenantReputationService
             $payload['payout_reliability_rate'] = self::merchantPayoutRate( $tenant, $orders );
         } else {
             $payload['customer_handling_rating'] = self::average( $reviews->pluck( 'customer_handling' ) );
-            $payload['order_quality_score'] = self::average( $reviews->pluck( 'order_quality' ) );
         }
 
         return $payload;
@@ -221,12 +220,24 @@ class TenantReputationService
         }
 
         $reviewedId = (string) $reviewer->id === $merchantId ? $dropshipperId : $merchantId;
-        $rating = (int) ( $input['rating'] ?? 0 );
-        if ( $rating < 1 || $rating > 5 ) {
-            throw ValidationException::withMessages( [
-                'rating' => 'Rating must be between 1 and 5.',
-            ] );
+        $reviewingMerchant = $reviewedId === $merchantId;
+        $fields = $reviewingMerchant
+            ? ['product_quality', 'shipping_processing', 'payment_reliability']
+            : ['customer_handling'];
+
+        $scores = [];
+        foreach ( $fields as $field ) {
+            $value = (int) ( $input[$field] ?? 0 );
+            if ( $value < 1 || $value > 5 ) {
+                throw ValidationException::withMessages( [
+                    $field => 'Choose a rating from 1 to 5 for ' . str_replace( '_', ' ', $field ) . '.',
+                ] );
+            }
+            $scores[$field] = $value;
         }
+
+        // Overall rating is the average of the individual ratings.
+        $rating = round( array_sum( $scores ) / count( $scores ), 2 );
 
         $exists = TenantOrderReview::query()
             ->where( 'merchant_tenant_id', $merchantId )
@@ -239,8 +250,6 @@ class TenantReputationService
             ] );
         }
 
-        $reviewingMerchant = $reviewedId === $merchantId;
-
         return TenantOrderReview::query()->create( [
             'merchant_tenant_id' => $merchantId,
             'dropshipper_tenant_id' => $dropshipperId,
@@ -250,11 +259,11 @@ class TenantReputationService
             'reviewed_tenant_id' => $reviewedId,
             'reviewer_role' => (string) ( $reviewer->type ?? '' ),
             'rating' => $rating,
-            'product_quality' => $reviewingMerchant ? self::score( $input['product_quality'] ?? null, $rating ) : null,
-            'shipping_processing' => $reviewingMerchant ? self::score( $input['shipping_processing'] ?? null, $rating ) : null,
-            'payment_reliability' => $reviewingMerchant ? self::score( $input['payment_reliability'] ?? null, $rating ) : null,
-            'customer_handling' => $reviewingMerchant ? null : self::score( $input['customer_handling'] ?? null, $rating ),
-            'order_quality' => $reviewingMerchant ? null : self::score( $input['order_quality'] ?? null, $rating ),
+            'product_quality' => $scores['product_quality'] ?? null,
+            'shipping_processing' => $scores['shipping_processing'] ?? null,
+            'payment_reliability' => $scores['payment_reliability'] ?? null,
+            'customer_handling' => $scores['customer_handling'] ?? null,
+            'order_quality' => null,
             'comment' => self::comment( $input['comment'] ?? null ),
         ] );
     }
@@ -382,7 +391,21 @@ class TenantReputationService
                 : (string) ( $order->merchant_tenant_id ?? $order->tenant_id ?? '' );
         } )->filter()->unique()->values();
 
-        return self::tenantMap( $ids->all() )->map( fn ( Tenant $partner ) => self::tenantCard( $partner ) )->values()->all();
+        $ratings = TenantOrderReview::query()
+            ->whereIn( 'reviewed_tenant_id', $ids->all() )
+            ->selectRaw( 'reviewed_tenant_id, AVG(rating) as avg_rating, COUNT(*) as review_count' )
+            ->groupBy( 'reviewed_tenant_id' )
+            ->get()
+            ->keyBy( 'reviewed_tenant_id' );
+
+        return self::tenantMap( $ids->all() )->map( function ( Tenant $partner ) use ( $ratings ) {
+            $rating = $ratings->get( (string) $partner->id );
+
+            return self::tenantCard( $partner ) + [
+                'overall_rating' => $rating ? round( (float) $rating->avg_rating, 1 ) : 0,
+                'review_count' => $rating ? (int) $rating->review_count : 0,
+            ];
+        } )->values()->all();
     }
 
     private static function merchantDropshipperCount( Tenant $merchant, Collection $orders ): int
@@ -459,7 +482,7 @@ class TenantReputationService
             'order_row_id' => $review->order_row_id,
             'merchant_tenant_id' => $review->merchant_tenant_id,
             'dropshipper_tenant_id' => $review->dropshipper_tenant_id,
-            'rating' => (int) $review->rating,
+            'rating' => round( (float) $review->rating, 1 ),
             'product_quality' => $review->product_quality,
             'shipping_processing' => $review->shipping_processing,
             'payment_reliability' => $review->payment_reliability,
@@ -552,16 +575,6 @@ class TenantReputationService
     public static function isDelivered( mixed $status ): bool
     {
         return in_array( strtolower( (string) $status ), self::DELIVERED_STATUSES, true );
-    }
-
-    private static function score( mixed $value, int $fallback ): int
-    {
-        $score = (int) $value;
-        if ( $score < 1 || $score > 5 ) {
-            return $fallback;
-        }
-
-        return $score;
     }
 
     private static function comment( mixed $value ): ?string

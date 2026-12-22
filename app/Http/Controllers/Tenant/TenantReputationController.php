@@ -120,12 +120,10 @@ class TenantReputationController extends Controller
         $validated = $request->validate( [
             'order_row_id' => 'required|integer|min:1',
             'merchant_tenant_id' => 'nullable|string|max:64',
-            'rating' => 'required|integer|min:1|max:5',
             'product_quality' => 'nullable|integer|min:1|max:5',
             'shipping_processing' => 'nullable|integer|min:1|max:5',
             'payment_reliability' => 'nullable|integer|min:1|max:5',
             'customer_handling' => 'nullable|integer|min:1|max:5',
-            'order_quality' => 'nullable|integer|min:1|max:5',
             'comment' => 'nullable|string|max:1000',
         ] );
 

@@ -21,7 +21,7 @@ return new class extends Migration
             $table->string( 'reviewer_tenant_id' );
             $table->string( 'reviewed_tenant_id' );
             $table->string( 'reviewer_role', 20 );
-            $table->unsignedTinyInteger( 'rating' );
+            $table->decimal( 'rating', 3, 2 );
             $table->unsignedTinyInteger( 'product_quality' )->nullable();
             $table->unsignedTinyInteger( 'shipping_processing' )->nullable();
             $table->unsignedTinyInteger( 'payment_reliability' )->nullable();

@@ -13,7 +13,7 @@ class TenantOrderReview extends Model
     protected $guarded = [];
 
     protected $casts = [
-        'rating'               => 'integer',
+        'rating'               => 'float',
         'product_quality'      => 'integer',
         'shipping_processing'  => 'integer',
         'payment_reliability'  => 'integer',
