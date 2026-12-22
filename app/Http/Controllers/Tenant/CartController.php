@@ -234,7 +234,11 @@ class CartController extends Controller
                 $cart->advancepayment             = $advancepayment;
                 $cart->totaladvancepayment        = $totaladvancepayment;
                 $cart->tenant_id                  = request('tenant_id');
-                $cart->pre_order_payment_type     = $preOrderPaymentType;
+                if ( $preOrderPaymentType !== null
+                    && \Illuminate\Support\Facades\Schema::connection( $cart->getConnectionName() )
+                        ->hasColumn( 'carts', 'pre_order_payment_type' ) ) {
+                    $cart->pre_order_payment_type = $preOrderPaymentType;
+                }
             } );
 
             if ( !$cartitem ) {
@@ -404,6 +408,10 @@ class CartController extends Controller
             'profit_amount'      => $item->profit_amount ?? 0,
             'totalproductprice'  => $item->totalproductprice ?? 0,
             'tenant_id'          => $item->tenant_id,
+            'is_pre_order'       => (string) ( $product->pre_order ?? '0' ) === '1',
+            'pre_order_payment_type' => $item->pre_order_payment_type ?? null,
+            'advancepayment'     => $item->advancepayment ?? 0,
+            'totaladvancepayment' => $item->totaladvancepayment ?? 0,
             'product'            => $product ? [
                 'id'                  => (int) $product->id,
                 'name'                => $product->name,
@@ -612,6 +620,37 @@ class CartController extends Controller
                 'status'  => 422,
                 'message' => $e->getMessage(),
             ], 422 );
+        }
+
+        // Pre-order lines pay the configured advance (or full price), not the product's regular advance.
+        if ( ProductPreOrderService::isPreOrderProduct( $product ) ) {
+            $preSettings = $merchantConnection
+                ? ProductPreOrder::on( $merchantConnection )->where( 'product_id', $product->id )->where( 'status', 'active' )->first()
+                : ProductPreOrderService::activeSettingsForProduct( (int) $product->id );
+
+            if ( ! $preSettings ) {
+                return response()->json( [
+                    'status'  => 422,
+                    'message' => 'Pre-order is not available for this product.',
+                ], 422 );
+            }
+
+            try {
+                $resolved = ProductPreOrderService::resolvePayment(
+                    $product,
+                    $preSettings,
+                    (string) ( $cart->pre_order_payment_type ?: 'advance' ),
+                    (float) $pricing['product_price']
+                );
+            } catch ( ValidationException $e ) {
+                return response()->json( [
+                    'status'  => 422,
+                    'message' => collect( $e->errors() )->flatten()->first() ?: 'Invalid pre-order payment.',
+                ], 422 );
+            }
+
+            $pricing['advance_payment']       = $resolved['advance_payment'];
+            $pricing['total_advance_payment'] = $resolved['advance_payment'] * $totalqty;
         }
 
         $cart->update( [

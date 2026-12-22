@@ -14,6 +14,7 @@ use App\Models\PaymentStore;
 use App\Models\Product;
 use App\Models\PendingBalance;
 use App\Models\ProductDetails;
+use App\Models\ProductPreOrder;
 use App\Models\ProductVariant;
 use App\Models\Tenant;
 use App\Models\TenantCoupon;
@@ -25,6 +26,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Page-builder checkout: fixed cart/delivery/totals + dynamic form_data JSON.
@@ -139,6 +141,18 @@ class StorefrontCheckoutService
                 'message' => 'Validation failed',
                 'errors'  => [
                     'payment_type' => ['Cash on Delivery is not available for digital products. Please pay online.'],
+                ],
+            ], 422 );
+        }
+
+        // Pre-orders collect the advance (or full amount) online before the order is reserved.
+        if ( ( $prepared['has_pre_order'] ?? false ) && ! in_array( $paymentType, ['EPS', 'UDDOKTAPAY'], true ) ) {
+            return response()->json( [
+                'success' => false,
+                'status'  => 422,
+                'message' => 'Validation failed',
+                'errors'  => [
+                    'payment_type' => ['Pre-orders require online payment of the advance amount. Please choose an online payment method.'],
                 ],
             ], 422 );
         }
@@ -269,7 +283,9 @@ class StorefrontCheckoutService
                     continue;
                 }
 
-                $stockError = self::assertStock( $product, $variantId, $qty, $merchantTenantId );
+                $stockError = ! empty( $line['is_pre_order'] )
+                    ? self::assertPreOrderSlots( $product, $qty, $merchantTenantId )
+                    : self::assertStock( $product, $variantId, $qty, $merchantTenantId );
                 if ( $stockError ) {
                     $errors["items.$index.qty"] = [$stockError];
                     continue;
@@ -346,6 +362,21 @@ class StorefrontCheckoutService
             ], 422 );
         }
 
+        $preOrderLineCount = collect( $lines )->filter( fn ( $line ) => ! empty( $line['is_pre_order'] ) )->count();
+        $hasPreOrder       = $preOrderLineCount > 0;
+        if ( $hasPreOrder && $preOrderLineCount !== count( $lines ) ) {
+            return response()->json( [
+                'success' => false,
+                'status'  => 422,
+                'message' => 'Validation failed',
+                'errors'  => ['items' => ['Pre-order products must be checked out separately from regular products.']],
+            ], 422 );
+        }
+
+        $preOrderAdvance = $hasPreOrder
+            ? round( collect( $lines )->sum( fn ( $line ) => (float) ( $line['advance_unit'] ?? 0 ) * (int) ( $line['qty'] ?? 1 ) ), 2 )
+            : 0.0;
+
         $subtotal         = round( collect( $lines )->sum( 'line_total' ), 2 );
         $merchantTenantId = self::resolveMerchantTenantId( $request, $lines );
         $shipping         = $digitalOnly
@@ -371,6 +402,8 @@ class StorefrontCheckoutService
 
         $discount = (float) $couponCtx['discount'];
         $total    = max( 0, round( $subtotal + $shipping - $discount, 2 ) );
+        // Amount charged online now: advance only for pre-orders, otherwise the whole order.
+        $payableNow = $hasPreOrder ? min( $preOrderAdvance, $total ) : $total;
 
         $tenant           = Tenant::on( 'mysql' )->find( $merchantTenantId );
         if ( ! $tenant ) {
@@ -403,6 +436,9 @@ class StorefrontCheckoutService
             'shipping'           => $shipping,
             'discount'           => $discount,
             'total'              => $total,
+            'has_pre_order'      => $hasPreOrder,
+            'pre_order_advance'  => $preOrderAdvance,
+            'payable_now'        => $payableNow,
             'coupon_ctx'         => $couponCtx,
             'merchant_tenant_id' => $merchantTenantId,
             'tenant'             => $tenant,
@@ -531,6 +567,17 @@ class StorefrontCheckoutService
                     $groupDue  = max( 0, round( $groupSubtotal + $groupShipping - $groupDiscount, 2 ) );
                     $groupPaid = $paidOnline ? $groupDue : 0.0;
 
+                    // Pre-order: only the advance (or full price) is paid now; the rest is due on delivery.
+                    $isPreOrderGroup = ! empty( $groupLines[0]['is_pre_order'] );
+                    $groupAdvance    = 0.0;
+                    if ( $isPreOrderGroup ) {
+                        $groupAdvance = round( collect( $groupLines )->sum(
+                            fn ( $line ) => (float) ( $line['advance_unit'] ?? 0 ) * (int) ( $line['qty'] ?? 1 )
+                        ), 2 );
+                        $groupPaid = $paidOnline ? min( $groupAdvance, $groupDue ) : 0.0;
+                    }
+                    $groupBalance = max( 0, round( $groupDue - $groupPaid, 2 ) );
+
                     $orderId = self::generateUniqueOrderId( $lineConnection );
                     $order   = new Order();
                     $order->setConnection( $lineConnection );
@@ -582,8 +629,11 @@ class StorefrontCheckoutService
                         $order->profit_amount = $commission;
                     }
                     $order->product_amount  = $groupSubtotal;
-                    $order->due_amount      = $paidOnline ? 0 : $groupDue;
+                    $order->due_amount      = $isPreOrderGroup ? $groupBalance : ( $paidOnline ? 0 : $groupDue );
                     $order->paid_amount     = $groupPaid;
+                    if ( $isPreOrderGroup ) {
+                        $order->totaladvancepayment = $groupPaid;
+                    }
                     $order->status          = Status::Pending->value;
                     $order->category_id     = $product->category_id;
                     $order->qty             = $groupQty;
@@ -606,6 +656,22 @@ class StorefrontCheckoutService
                         $order->payment_type = $paymentType;
                     }
 
+                    if ( $isPreOrderGroup ) {
+                        // Atomically reserve slots (throws when the limit is reached).
+                        $preOrderSettings = ProductPreOrderService::reserveQuantity( $lineConnection, (int) $productId, $groupQty );
+
+                        $order->is_unlimited = 1;
+                        if ( Schema::connection( $lineConnection )->hasColumn( 'orders', 'is_pre_order' ) ) {
+                            $order->is_pre_order = true;
+                        }
+                        if ( Schema::connection( $lineConnection )->hasColumn( 'orders', 'pre_order_payment_type' ) ) {
+                            $order->pre_order_payment_type = $groupLines[0]['pre_order_payment_type'] ?? 'advance';
+                        }
+                        if ( Schema::connection( $lineConnection )->hasColumn( 'orders', 'expected_delivery_date' ) ) {
+                            $order->expected_delivery_date = optional( $preOrderSettings->expected_delivery_date )->format( 'Y-m-d' );
+                        }
+                    }
+
                     $order->save();
 
                     if ( $commission > 0 ) {
@@ -614,7 +680,17 @@ class StorefrontCheckoutService
 
                     foreach ( $groupLines as $line ) {
                         self::createOrderDetail( $lineConnection, $order, $line );
-                        self::decrementLineStock( $lineConnection, $product, $line );
+                        if ( ! $isPreOrderGroup ) {
+                            self::decrementLineStock( $lineConnection, $product, $line );
+                        }
+                    }
+
+                    if ( $isPreOrderGroup && ! $isGuest && $resolvedUserId ) {
+                        try {
+                            ProductPreOrderService::notifyCustomer( (int) $resolvedUserId, $order, 'placed' );
+                        } catch ( \Throwable $e ) {
+                            // Notification is best-effort.
+                        }
                     }
 
                     if ( $groupDiscount > 0 && ( $couponCtx['coupon'] ?? null ) instanceof TenantCoupon ) {
@@ -706,7 +782,8 @@ class StorefrontCheckoutService
      */
     private static function initiateGatewayCheckout( array $prepared, string $paymentType, bool $isGuest ): JsonResponse
     {
-        $total = (float) $prepared['total'];
+        // Pre-orders charge the advance (or full price) only; everything else charges the full total.
+        $total = (float) ( $prepared['payable_now'] ?? $prepared['total'] );
         if ( $total <= 0 ) {
             return response()->json( [
                 'success' => false,
@@ -748,6 +825,7 @@ class StorefrontCheckoutService
                 'shipping' => $prepared['shipping'],
                 'discount' => $prepared['discount'],
                 'total'    => $prepared['total'],
+                'payable_now' => $prepared['payable_now'] ?? $prepared['total'],
             ],
             'coupon'             => [
                 'code'     => $coupon?->code,
@@ -879,6 +957,7 @@ class StorefrontCheckoutService
                     'shipping' => $prepared['shipping'],
                     'discount' => $prepared['discount'],
                     'total'    => $prepared['total'],
+                    'payable_now' => $prepared['payable_now'] ?? $prepared['total'],
                 ],
             ],
         ] );
@@ -1107,14 +1186,32 @@ class StorefrontCheckoutService
             $variantId = $variantId ?: $detailVariantId;
 
             $unitPrice = self::resolveTrustedUnitPrice( $product, $variantId, $cart, $item, $merchantTenantId );
-            $stockError = self::assertStock( $product, $variantId, $qty, $merchantTenantId );
+
+            $preOrder = self::resolvePreOrderLine(
+                $product,
+                $merchantTenantId,
+                $unitPrice,
+                $qty,
+                (string) ( $cart->pre_order_payment_type ?? $item['pre_order_payment'] ?? 'advance' )
+            );
+            if ( is_string( $preOrder ) ) {
+                $errors["items.$index.qty"] = [$preOrder];
+                continue;
+            }
+
+            $stockError = $preOrder['is_pre_order']
+                ? null
+                : self::assertStock( $product, $variantId, $qty, $merchantTenantId );
             if ( $stockError ) {
                 $errors["items.$index.qty"] = [$stockError];
                 continue;
             }
 
             $cartIds[] = $cart->id;
-            $lines[]   = self::buildLinePayload( $item, $product, $variantId, $qty, $unitPrice, $cart->id, $detail->id, $merchantTenantId );
+            $lines[]   = array_merge(
+                self::buildLinePayload( $item, $product, $variantId, $qty, $unitPrice, $cart->id, $detail->id, $merchantTenantId ),
+                $preOrder
+            );
         }
 
         if ( $errors !== [] ) {
@@ -1172,14 +1269,32 @@ class StorefrontCheckoutService
                 continue;
             }
 
-            $unitPrice  = self::resolveTrustedUnitPrice( $product, $variantId, null, $item, $merchantTenantId );
-            $stockError = self::assertStock( $product, $variantId, $qty, $merchantTenantId );
+            $unitPrice = self::resolveTrustedUnitPrice( $product, $variantId, null, $item, $merchantTenantId );
+
+            $preOrder = self::resolvePreOrderLine(
+                $product,
+                $merchantTenantId,
+                $unitPrice,
+                $qty,
+                (string) ( $item['pre_order_payment'] ?? $item['pre_order_payment_type'] ?? 'advance' )
+            );
+            if ( is_string( $preOrder ) ) {
+                $errors["items.$index.qty"] = [$preOrder];
+                continue;
+            }
+
+            $stockError = $preOrder['is_pre_order']
+                ? null
+                : self::assertStock( $product, $variantId, $qty, $merchantTenantId );
             if ( $stockError ) {
                 $errors["items.$index.qty"] = [$stockError];
                 continue;
             }
 
-            $lines[] = self::buildLinePayload( $item, $product, $variantId, $qty, $unitPrice, null, null, $merchantTenantId );
+            $lines[] = array_merge(
+                self::buildLinePayload( $item, $product, $variantId, $qty, $unitPrice, null, null, $merchantTenantId ),
+                $preOrder
+            );
         }
 
         if ( $errors !== [] ) {
@@ -1215,6 +1330,71 @@ class StorefrontCheckoutService
         }
 
         return ProductVariantService::productFallbackPrice( $product );
+    }
+
+    private static function merchantConnectionName( string|int|null $merchantTenantId ): ?string
+    {
+        if ( ! $merchantTenantId ) {
+            return null;
+        }
+
+        $tenant = Tenant::on( 'mysql' )->find( $merchantTenantId );
+
+        return $tenant ? CrossTenantQueryService::connectionForTenant( $tenant ) : null;
+    }
+
+    private static function assertPreOrderSlots( object $product, int $qty, string|int|null $merchantTenantId ): ?string
+    {
+        try {
+            ProductPreOrderService::assertSlotsAvailable( $product, $qty, self::merchantConnectionName( $merchantTenantId ) );
+        } catch ( ValidationException $e ) {
+            return (string) ( collect( $e->errors() )->flatten()->first() ?: 'Pre-order is not available.' );
+        }
+
+        return null;
+    }
+
+    /**
+     * Pre-order data for a checkout line: advance/full amount per unit and slot availability.
+     *
+     * @return array<string, mixed>|string  Line attributes, or an error message.
+     */
+    private static function resolvePreOrderLine(
+        object $product,
+        string|int|null $merchantTenantId,
+        float $unitPrice,
+        int $qty,
+        string $choice
+    ): array|string {
+        if ( ! ProductPreOrderService::isPreOrderProduct( $product ) ) {
+            return ['is_pre_order' => false];
+        }
+
+        $connection = self::merchantConnectionName( $merchantTenantId );
+        $settings   = ( $connection ? ProductPreOrder::on( $connection ) : ProductPreOrder::query() )
+            ->where( 'product_id', (int) $product->id )
+            ->where( 'status', 'active' )
+            ->first();
+
+        if ( ! $settings ) {
+            return 'Pre-order is not available for this product.';
+        }
+
+        if ( $qty > $settings->remaining_quantity ) {
+            return 'Only ' . $settings->remaining_quantity . ' pre-order slot(s) remaining.';
+        }
+
+        try {
+            $resolved = ProductPreOrderService::resolvePayment( $product, $settings, $choice, $unitPrice );
+        } catch ( ValidationException $e ) {
+            return (string) ( collect( $e->errors() )->flatten()->first() ?: 'Invalid pre-order payment.' );
+        }
+
+        return [
+            'is_pre_order'           => true,
+            'pre_order_payment_type' => $resolved['payment_type'],
+            'advance_unit'           => (float) $resolved['advance_payment'],
+        ];
     }
 
     private static function assertStock(
