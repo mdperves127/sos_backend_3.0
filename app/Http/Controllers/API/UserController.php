@@ -353,6 +353,12 @@ class UserController extends Controller {
         $domain = $request->input( 'domain' ) ?: Str::slug( $request->name, '-' );
         $domain = preg_replace( '/[^a-zA-Z0-9-]/', '', $domain ) ?: 'vendor';
 
+        $tenantId = preg_replace( '/[^a-zA-Z0-9]/', '', $domain );
+        while ( Tenant::where( 'id', $tenantId )->exists() ) {
+            $domain   = $domain . '-' . Str::lower( Str::random( 4 ) );
+            $tenantId = preg_replace( '/[^a-zA-Z0-9]/', '', $domain );
+        }
+
         $fullDomain = $domain;
         if ( env( 'APP_ENV' ) === 'local' && $mainDomain = env( 'MAIN_DOMAIN' ) ) {
             if ( ! str_contains( $domain, '.' ) ) {
@@ -396,6 +402,7 @@ class UserController extends Controller {
                 'message' => 'Vendor Added Sucessfully',
                 'data'    => [
                     'tenant_id'   => $result['tenant_id'],
+                    'store_id'    => $tenant->store_id,
                     'domain'      => $result['domain_url'],
                     'tenant_type' => 'merchant',
                 ],
@@ -748,6 +755,12 @@ class UserController extends Controller {
         $domain = $request->input( 'domain' ) ?: Str::slug( $request->name, '-' );
         $domain = preg_replace( '/[^a-zA-Z0-9-]/', '', $domain ) ?: 'affiliate';
 
+        $tenantId = preg_replace( '/[^a-zA-Z0-9]/', '', $domain );
+        while ( Tenant::where( 'id', $tenantId )->exists() ) {
+            $domain   = $domain . '-' . Str::lower( Str::random( 4 ) );
+            $tenantId = preg_replace( '/[^a-zA-Z0-9]/', '', $domain );
+        }
+
         $fullDomain = $domain;
         if ( env( 'APP_ENV' ) === 'local' && $mainDomain = env( 'MAIN_DOMAIN' ) ) {
             if ( ! str_contains( $domain, '.' ) ) {
@@ -791,6 +804,7 @@ class UserController extends Controller {
                 'message' => 'Affiliator Added Sucessfully',
                 'data'    => [
                     'tenant_id'   => $result['tenant_id'],
+                    'store_id'    => $tenant->store_id,
                     'domain'      => $result['domain_url'],
                     'tenant_type' => 'dropshipper',
                 ],

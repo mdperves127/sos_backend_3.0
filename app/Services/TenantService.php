@@ -33,73 +33,67 @@ class TenantService
     public function createTenant(array $data): array
     {
         try {
+            // Generate tenant ID from domain name (clean version)
+            $tenantId = preg_replace('/[^a-zA-Z0-9]/', '', $data['domain']);
+
             // Transform bare subdomain into the host Stancl will identify
             // (e.g. test2 → test2.localhost locally, or test2.MAIN_DOMAIN in production).
             $domain = $this->resolveFullDomain( $data['domain'] );
 
-            $phone = $data['phone'] ?? $data['number'] ?? null;
-            if ( is_string( $phone ) ) {
-                $phone = preg_replace( '/\s+/', '', $phone ) ?: null;
-            }
+            // Store password in session for later use
+            session(['tenant_password_' . $tenantId => $data['password']]);
+            \Log::info('TenantService: About to create tenant', [
+                'tenant_id'    => $tenantId,
+                'type'         => $data['type'] ?? 'NOT PROVIDED',
+                'company_name' => $data['company_name'] ?? null,
+                'email'        => $data['email'] ?? null,
+                'domain'       => $data['domain'] ?? null,
+            ]);
 
-            $passwordHash = Hash::make( (string) $data['password'] );
-
-            // Create the tenant under a unique store ID (merchant → m1234, dropshipper → d1234).
+            // Create the tenant. Hash the password before saving on the central tenants row.
             // TenantCreated pipeline (CreateDatabase → Migrate → Seed → CreateTenantUser) runs here.
-            $tenant   = null;
-            $tenantId = null;
-
-            for ( $attempt = 1; $attempt <= 5; $attempt++ ) {
-                $tenantId = CustomIdGenerator::forType( (string) $data['type'] );
-
-                // CreateTenantUser reads the plain password from the session during creation.
-                session(['tenant_password_' . $tenantId => $data['password']]);
-                \Log::info('TenantService: About to create tenant', [
-                    'tenant_id'    => $tenantId,
-                    'type'         => $data['type'] ?? 'NOT PROVIDED',
-                    'company_name' => $data['company_name'] ?? null,
-                    'email'        => $data['email'] ?? null,
-                    'domain'       => $data['domain'] ?? null,
-                ]);
-
-                try {
-                    $tenant = Tenant::create([
-                        'id' => $tenantId,
-                        'company_name' => $data['company_name'],
-                        'email' => $data['email'],
-                        'phone' => $phone,
-                        'address' => $data['address'] ?? null,
-                        'owner_name' => $data['owner_name'],
-                        'type' => $data['type'],
-                        'status' => $data['status'] ?? 'pending',
-                        'password' => $passwordHash,
-                    ]);
-
-                    break;
-                } catch ( QueryException $e ) {
-                    // Another registration took this ID between generation and insert.
-                    // The insert failed before any pipeline ran, so do not clean up by ID:
-                    // that row belongs to the other tenant.
-                    session()->forget( 'tenant_password_' . $tenantId );
-
-                    if ( $this->isDuplicateTenantId( $e, $tenantId ) && $attempt < 5 ) {
-                        \Log::warning( 'TenantService: generated store ID collided, retrying', [
-                            'tenant_id' => $tenantId,
-                            'attempt'   => $attempt,
-                        ] );
-                        continue;
-                    }
-
-                    if ( ! $this->isDuplicateTenantId( $e, $tenantId ) ) {
-                        $this->cleanupFailedTenant( $tenantId );
-                    }
-
-                    throw $e;
-                } catch ( Exception $e ) {
-                    // Pipeline can leave an orphan central tenant row if DB create/migrate fails.
-                    $this->cleanupFailedTenant( $tenantId );
-                    throw $e;
+            try {
+                $phone = $data['phone'] ?? $data['number'] ?? null;
+                if ( is_string( $phone ) ) {
+                    $phone = preg_replace( '/\s+/', '', $phone ) ?: null;
                 }
+
+                $attributes = [
+                    'id' => $tenantId,
+                    'company_name' => $data['company_name'],
+                    'email' => $data['email'],
+                    'phone' => $phone,
+                    'address' => $data['address'] ?? null,
+                    'owner_name' => $data['owner_name'],
+                    'type' => $data['type'],
+                    'status' => $data['status'] ?? 'pending',
+                    'password' => Hash::make( (string) $data['password'] ),
+                ];
+
+                // Public store code (merchant → m1234, dropshipper → d1234), separate from the tenant id.
+                // The unique index guards against two signups drawing the same code; that insert
+                // fails before the tenant pipeline runs, so it is safe to retry with a new code.
+                for ( $attempt = 1; ; $attempt++ ) {
+                    $attributes['store_id'] = StoreIdGenerator::forType( (string) $data['type'] );
+
+                    try {
+                        $tenant = Tenant::create( $attributes );
+                        break;
+                    } catch ( QueryException $e ) {
+                        if ( $attempt >= 5 || ! $this->isDuplicateStoreId( $e, $attributes['store_id'] ) ) {
+                            throw $e;
+                        }
+
+                        \Log::warning( 'TenantService: generated store_id collided, retrying', [
+                            'store_id' => $attributes['store_id'],
+                            'attempt'  => $attempt,
+                        ] );
+                    }
+                }
+            } catch ( Exception $e ) {
+                // Pipeline can leave an orphan central tenant row if DB create/migrate fails.
+                $this->cleanupFailedTenant( $tenantId );
+                throw $e;
             }
             RegistrationTimer::mark( 'create_tenant_user_ms' );
 
@@ -331,15 +325,12 @@ class TenantService
     }
 
     /**
-     * True when the insert failed because the tenants primary key (store ID) already exists.
+     * True when the insert failed on the unique tenants.store_id index.
      */
-    protected function isDuplicateTenantId( QueryException $e, string $tenantId ): bool
+    protected function isDuplicateStoreId( QueryException $e, string $storeId ): bool
     {
-        $message = $e->getMessage();
-
         return (int) ( $e->errorInfo[1] ?? 0 ) === 1062
-            && str_contains( $message, "Duplicate entry '" . $tenantId . "'" )
-            && str_contains( $message, 'PRIMARY' );
+            && str_contains( $e->getMessage(), "Duplicate entry '" . $storeId . "'" );
     }
 
     /**

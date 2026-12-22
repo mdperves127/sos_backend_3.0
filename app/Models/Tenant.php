@@ -30,6 +30,7 @@ class Tenant extends BaseTenant implements TenantWithDatabase
 
     protected $fillable = [
         'id',
+        'store_id',
         'company_name',
         'email',
         'owner_name',
@@ -51,6 +52,7 @@ class Tenant extends BaseTenant implements TenantWithDatabase
     {
         return [
             'id',
+            'store_id',
             'company_name',
             'email',
             'owner_name',

@@ -90,10 +90,14 @@ class TenantRegistrationRequest extends FormRequest
 
             $domain     = $this->input('domain');
             $fullDomain = $this->resolveFullDomain( $domain );
+            $tenantId   = preg_replace('/[^a-zA-Z0-9]/', '', $domain);
 
-            // The store ID (m1234 / d1234) is generated at registration, so only the domain must be unique here.
             if (\Stancl\Tenancy\Database\Models\Domain::where('domain', $fullDomain)->exists()) {
                 $validator->errors()->add('domain', 'This domain is already registered.');
+            }
+
+            if (\App\Models\Tenant::where('id', $tenantId)->exists()) {
+                $validator->errors()->add('domain', 'A tenant with this domain name already exists.');
             }
         });
     }
