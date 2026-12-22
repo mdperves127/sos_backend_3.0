@@ -144,11 +144,8 @@ class ProductPreOrderService
             }
         }
 
-        if ( $advance <= 0 ) {
-            throw ValidationException::withMessages( [
-                'pre_order_payment' => ['Advance payment is not configured for this pre-order product.'],
-            ] );
-        }
+        // A zero advance is valid: nothing is paid upfront and the whole amount is due on delivery.
+        $advance = max( 0, $advance );
 
         if ( $advance > $unitPrice ) {
             $advance = $unitPrice;

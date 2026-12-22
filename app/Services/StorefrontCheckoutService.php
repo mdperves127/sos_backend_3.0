@@ -146,6 +146,12 @@ class StorefrontCheckoutService
         }
 
         // Pre-orders collect the advance (or full amount) online before the order is reserved.
+        $preOrderNothingUpfront = ( $prepared['has_pre_order'] ?? false ) && (float) ( $prepared['payable_now'] ?? 0 ) <= 0;
+        if ( $preOrderNothingUpfront ) {
+            // Zero advance: nothing to collect online, the full amount is due on delivery.
+            return self::commitCheckoutOrders( $prepared, 'COD', $isGuest, paidOnline: false );
+        }
+
         if ( ( $prepared['has_pre_order'] ?? false ) && ! in_array( $paymentType, ['EPS', 'UDDOKTAPAY'], true ) ) {
             return response()->json( [
                 'success' => false,
