@@ -78,6 +78,7 @@ class CrossTenantQueryService
                 $tenantResults->transform(function ($item) use ($tenant) {
                     $domain = $tenant->domains()->first();
                     $item->tenant_id = $tenant->id;
+                    $item->store_id = $tenant->store_id;
                     $item->tenant_domain = $domain?->domain;
                     $item->tenant_name = $tenant->company_name;
                     $item->tenant_type = $tenant->type;

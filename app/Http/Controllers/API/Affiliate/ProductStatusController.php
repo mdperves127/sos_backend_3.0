@@ -30,12 +30,29 @@ class ProductStatusController extends Controller {
 
         $dropshipperTenantId = tenant() ? (string) tenant()->id : null;
 
-        // Filter marketplace to one merchant store (aliases: store_id, merchant_id, tenant_id).
-        $storeId = request( 'store_id' ) ?: request( 'merchant_id' ) ?: request( 'tenant_id' );
-        $storeId = is_string( $storeId ) || is_numeric( $storeId )
-            ? trim( (string) $storeId )
-            : '';
-        $tenantIds = $storeId !== '' ? [$storeId] : null;
+        // Filter marketplace to one merchant store by its public store_id (e.g. m1234).
+        // merchant_id / tenant_id are still accepted as legacy tenant-key filters.
+        $tenantIds = null;
+        $storeId   = request( 'store_id' );
+        $storeId   = is_string( $storeId ) || is_numeric( $storeId ) ? trim( (string) $storeId ) : '';
+
+        if ( $storeId !== '' ) {
+            // Unknown store_id matches no tenant, so the marketplace result is empty.
+            $tenantIds = Tenant::on( 'mysql' )
+                ->where( 'type', 'merchant' )
+                ->where( 'store_id', $storeId )
+                ->pluck( 'id' )
+                ->all();
+        } else {
+            $legacyTenantId = request( 'merchant_id' ) ?: request( 'tenant_id' );
+            $legacyTenantId = is_string( $legacyTenantId ) || is_numeric( $legacyTenantId )
+                ? trim( (string) $legacyTenantId )
+                : '';
+
+            if ( $legacyTenantId !== '' ) {
+                $tenantIds = [$legacyTenantId];
+            }
+        }
 
         // Query products across merchant tenants (or a single store when store_id is set)
         $products = CrossTenantQueryService::queryAllTenants(
