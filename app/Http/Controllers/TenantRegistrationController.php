@@ -26,8 +26,7 @@ class TenantRegistrationController extends Controller
      */
     public function validateRegistration( TenantRegistrationRequest $request ): JsonResponse
     {
-        $domain   = $request->input( 'domain' );
-        $tenantId = preg_replace( '/[^a-zA-Z0-9]/', '', $domain );
+        $domain = $request->input( 'domain' );
 
         return response()->json( [
             'success' => true,
@@ -35,7 +34,8 @@ class TenantRegistrationController extends Controller
             'data'    => [
                 'company_name' => $request->input( 'company_name' ),
                 'domain'       => $domain,
-                'tenant_id'    => $tenantId,
+                // Store ID (m1234 / d1234) is assigned when the tenant is actually created.
+                'tenant_id'    => null,
                 'email'        => $request->input( 'email' ),
                 'type'         => $request->input( 'type' ),
             ],
