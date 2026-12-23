@@ -18,6 +18,7 @@ use App\Models\CmsSetting;
 use App\Models\Settings;
 use App\Models\User;
 use App\Services\OrderEditService;
+use App\Services\OrderCallFollowUpService;
 use App\Services\OrderEmployeeAssignmentService;
 use App\Services\PathaoService;
 use App\Services\ProductOrderService;
@@ -33,6 +34,7 @@ use Throwable;
 class OrderController extends Controller {
     //
     function AllOrders() {
+        OrderCallFollowUpService::ensureTable();
         // return auth()->user()->id;
         $perPage = (int) request( 'limit', request( 'per_page', request( 'perpage', 10 ) ) );
         if ( $perPage < 1 ) {
@@ -381,6 +383,7 @@ class OrderController extends Controller {
     }
 
     function orderView( $id ) {
+        OrderCallFollowUpService::ensureTable();
         $allData = Order::where( 'id', $id )
             ->with( ['product', 'product.category:id,name', 'product.subcategory:id,name', 'product.brand:id,name', 'affiliator:id,uniqid,name,email', 'productrating' => function ( $query ) {
                 $query->with( 'affiliate:id,name' );
@@ -972,6 +975,46 @@ class OrderController extends Controller {
                 'message' => $e->getMessage(),
             ], $status === 404 ? 404 : 403 );
         }
+    }
+
+    public function followUps( $id )
+    {
+        $order = Order::find( $id );
+        if ( $denied = OrderEmployeeAssignmentService::denyUnlessAccess( $order ) ) {
+            return $denied;
+        }
+
+        return response()->json( [
+            'status'      => 200,
+            'call_status' => $order->call_status,
+            'statuses'    => OrderCallFollowUpService::statuses(),
+            'history'     => OrderCallFollowUpService::history( $order ),
+        ] );
+    }
+
+    public function storeFollowUp( Request $request, $id )
+    {
+        $order = Order::find( $id );
+        if ( $denied = OrderEmployeeAssignmentService::denyUnlessAccess( $order ) ) {
+            return $denied;
+        }
+
+        try {
+            $followUp = OrderCallFollowUpService::add( $order, $request->all() );
+        } catch ( \Illuminate\Validation\ValidationException $e ) {
+            return response()->json( [
+                'status'  => 422,
+                'message' => collect( $e->errors() )->flatten()->first() ?: 'Follow-up could not be saved.',
+                'errors'  => $e->errors(),
+            ], 422 );
+        }
+
+        return response()->json( [
+            'status'   => 200,
+            'message'  => 'Follow-up saved.',
+            'follow_up'=> OrderCallFollowUpService::payload( $followUp ),
+            'history'  => OrderCallFollowUpService::history( $order->fresh() ),
+        ] );
     }
 
     public function assignableEmployees()

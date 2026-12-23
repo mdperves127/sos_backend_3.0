@@ -59,6 +59,11 @@ class Order extends Model {
         return $this->hasMany( OrderEditHistory::class )->latest( 'id' );
     }
 
+    public function callFollowUps()
+    {
+        return $this->hasMany( OrderCallFollowUp::class, 'order_id' )->latest( 'id' );
+    }
+
     function vendor() {
         return $this->belongsTo( User::class, 'vendor_id', 'id' );
     }
