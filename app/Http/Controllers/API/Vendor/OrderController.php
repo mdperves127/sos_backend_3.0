@@ -18,6 +18,7 @@ use App\Models\CmsSetting;
 use App\Models\Settings;
 use App\Models\User;
 use App\Services\OrderEditService;
+use App\Services\OrderEmployeeAssignmentService;
 use App\Services\PathaoService;
 use App\Services\ProductOrderService;
 use App\Services\RedxService;
@@ -41,9 +42,10 @@ class OrderController extends Controller {
             $perPage = 500;
         }
 
-        $orders = Order::searchProduct()
-            ->where( 'vendor_id', auth()->user()->id )
-            ->with( ['affiliator:id,name,email', 'vendor:id,name', 'product:id,name', 'orderDetails'] )
+        $orders = OrderEmployeeAssignmentService::scopeOrders(
+            Order::searchProduct()->where( 'vendor_id', vendorId() )
+        )
+            ->with( ['affiliator:id,name,email', 'vendor:id,name', 'product:id,name', 'orderDetails', 'assignedEmployee:id,name'] )
             ->latest()
             ->paginate( $perPage )
             ->withQueryString();
@@ -64,8 +66,9 @@ class OrderController extends Controller {
         ] );
     }
     function pendingOrders() {
-        $orders = Order::searchProduct()
-            ->where( 'vendor_id', auth()->user()->id )
+        $orders = OrderEmployeeAssignmentService::scopeOrders(
+            Order::searchProduct()->where( 'vendor_id', vendorId() )
+        )
             ->where( 'status', Status::Pending->value )
             ->with( ['affiliator:id,name', 'vendor:id,name', 'product:id,name'] )
             ->latest()
@@ -84,8 +87,9 @@ class OrderController extends Controller {
     }
 
     function ProgressOrders() {
-        $orders = Order::searchProduct()
-            ->where( 'vendor_id', auth()->user()->id )
+        $orders = OrderEmployeeAssignmentService::scopeOrders(
+            Order::searchProduct()->where( 'vendor_id', vendorId() )
+        )
             ->where( 'status', Status::Progress->value )
             ->with( ['affiliator:id,name', 'vendor:id,name', 'product:id,name'] )
             ->latest()
@@ -104,8 +108,9 @@ class OrderController extends Controller {
     }
 
     function CourierOrders() {
-        $orders = Order::searchProduct()
-            ->where( 'vendor_id', auth()->user()->id )
+        $orders = OrderEmployeeAssignmentService::scopeOrders(
+            Order::searchProduct()->where( 'vendor_id', vendorId() )
+        )
             ->where( 'status', Status::Courier->value )
             ->with( ['affiliator:id,name', 'vendor:id,name', 'product:id,name'] )
             ->latest()
@@ -124,8 +129,9 @@ class OrderController extends Controller {
     }
 
     function ProductProcessing() {
-        $orders = Order::searchProduct()
-            ->where( 'vendor_id', auth()->user()->id )
+        $orders = OrderEmployeeAssignmentService::scopeOrders(
+            Order::searchProduct()->where( 'vendor_id', vendorId() )
+        )
             ->where( 'status', Status::Processing->value )
             ->with( ['affiliator:id,name', 'vendor:id,name', 'product:id,name'] )
             ->latest()
@@ -144,8 +150,9 @@ class OrderController extends Controller {
     }
 
     function OrderReady() {
-        $orders = Order::searchProduct()
-            ->where( 'vendor_id', auth()->user()->id )
+        $orders = OrderEmployeeAssignmentService::scopeOrders(
+            Order::searchProduct()->where( 'vendor_id', vendorId() )
+        )
             ->where( 'status', Status::Ready->value )
             ->with( ['affiliator:id,name', 'vendor:id,name', 'product:id,name'] )
             ->latest()
@@ -164,8 +171,9 @@ class OrderController extends Controller {
     }
 
     function orderReturn() {
-        $orders = Order::searchProduct()
-            ->where( 'vendor_id', auth()->user()->id )
+        $orders = OrderEmployeeAssignmentService::scopeOrders(
+            Order::searchProduct()->where( 'vendor_id', vendorId() )
+        )
             ->where( 'status', Status::Return ->value )
             ->with( ['affiliator:id,name', 'vendor:id,name', 'product:id,name'] )
             ->latest()
@@ -184,8 +192,9 @@ class OrderController extends Controller {
     }
 
     function receivedOrders() {
-        $orders = Order::searchProduct()
-            ->where( 'vendor_id', auth()->user()->id )
+        $orders = OrderEmployeeAssignmentService::scopeOrders(
+            Order::searchProduct()->where( 'vendor_id', vendorId() )
+        )
             ->where( 'status', 'received' )
             ->with( ['affiliator:id,name', 'vendor:id,name', 'product:id,name'] )
             ->latest()
@@ -204,8 +213,9 @@ class OrderController extends Controller {
     }
 
     function DeliveredOrders() {
-        $orders = Order::searchProduct()
-            ->where( 'vendor_id', auth()->user()->id )
+        $orders = OrderEmployeeAssignmentService::scopeOrders(
+            Order::searchProduct()->where( 'vendor_id', vendorId() )
+        )
             ->where( 'status', Status::Delivered->value )
             ->with( ['affiliator:id,name', 'vendor:id,name', 'product:id,name'] )
             ->latest()
@@ -224,8 +234,9 @@ class OrderController extends Controller {
     }
 
     function CanceldOrders() {
-        $orders = Order::searchProduct()
-            ->where( 'vendor_id', auth()->user()->id )
+        $orders = OrderEmployeeAssignmentService::scopeOrders(
+            Order::searchProduct()->where( 'vendor_id', vendorId() )
+        )
             ->where( 'status', Status::Cancel->value )
             ->with( ['affiliator:id,name', 'vendor:id,name', 'product:id,name'] )
             ->latest()
@@ -314,6 +325,10 @@ class OrderController extends Controller {
             ], 404 );
         }
 
+        if ( $denied = OrderEmployeeAssignmentService::denyUnlessAccess( $order ) ) {
+            return $denied;
+        }
+
         $validator = Validator::make( $request->all(), [
             'courier_id'   => 'nullable|integer',
             'courier_name' => 'nullable|in:pathao,steadfast,redx',
@@ -373,6 +388,9 @@ class OrderController extends Controller {
             ->first();
 
         if ( $allData ) {
+            if ( $denied = OrderEmployeeAssignmentService::denyUnlessAccess( $allData ) ) {
+                return $denied;
+            }
 
             $allData->variants = Order::normalizeVariants( $allData->variants );
             $allData->profit_amount = (float) ( $allData->profit_amount ?? 0 );
@@ -397,8 +415,9 @@ class OrderController extends Controller {
     }
 
     function HoldOrders() {
-        $orders = Order::searchProduct()
-            ->where( 'vendor_id', auth()->user()->id )
+        $orders = OrderEmployeeAssignmentService::scopeOrders(
+            Order::searchProduct()->where( 'vendor_id', vendorId() )
+        )
             ->where( 'status', Status::Hold->value )
             ->with( ['affiliator:id,name', 'vendor:id,name', 'product:id,name,image'] )
             ->latest()
@@ -417,14 +436,17 @@ class OrderController extends Controller {
     }
 
     public function orderCount() {
-        $all       = Order::where( 'vendor_id', auth()->user()->id )->count();
-        $hold      = Order::where( 'vendor_id', auth()->user()->id )->where( 'status', 'hold' )->count();
-        $pending   = Order::where( 'vendor_id', auth()->user()->id )->where( 'status', 'pending' )->count();
-        $received  = Order::where( 'vendor_id', auth()->user()->id )->where( 'status', 'received' )->count();
-        $progress  = Order::where( 'vendor_id', auth()->user()->id )->where( 'status', 'progress' )->count();
-        $courier   = Order::where( 'vendor_id', auth()->user()->id )->where( 'status', 'courier' )->count();
-        $delivered = Order::where( 'vendor_id', auth()->user()->id )->where( 'status', 'delivered' )->count();
-        $cancel    = Order::where( 'vendor_id', auth()->user()->id )->where( 'status', 'cancel' )->count();
+        $ordersQuery = fn () => OrderEmployeeAssignmentService::scopeOrders(
+            Order::query()->where( 'vendor_id', vendorId() )
+        );
+        $all       = $ordersQuery()->count();
+        $hold      = $ordersQuery()->where( 'status', 'hold' )->count();
+        $pending   = $ordersQuery()->where( 'status', 'pending' )->count();
+        $received  = $ordersQuery()->where( 'status', 'received' )->count();
+        $progress  = $ordersQuery()->where( 'status', 'progress' )->count();
+        $courier   = $ordersQuery()->where( 'status', 'courier' )->count();
+        $delivered = $ordersQuery()->where( 'status', 'delivered' )->count();
+        $cancel    = $ordersQuery()->where( 'status', 'cancel' )->count();
         return response()->json( [
             'status'    => 200,
             'all'       => $all,
@@ -828,6 +850,10 @@ class OrderController extends Controller {
             ], 404 );
         }
 
+        if ( $denied = OrderEmployeeAssignmentService::denyUnlessAccess( $order ) ) {
+            return $denied;
+        }
+
         $logo = function_exists( 'tenant' ) && tenant()
             ? ( CmsSetting::first()?->logo ?? Settings::first()?->logo )
             : Settings::first()?->logo;
@@ -846,6 +872,9 @@ class OrderController extends Controller {
     {
         try {
             $orderEditService->assertCanEdit();
+            if ( $denied = OrderEmployeeAssignmentService::denyUnlessAccess( Order::find( $id ) ) ) {
+                return $denied;
+            }
             $payload = $orderEditService->getEditableOrder( (int) $id, (int) vendorId() );
 
             return response()->json( [
@@ -870,6 +899,9 @@ class OrderController extends Controller {
     {
         try {
             $orderEditService->assertCanEdit();
+            if ( $denied = OrderEmployeeAssignmentService::denyUnlessAccess( Order::find( $id ) ) ) {
+                return $denied;
+            }
 
             $order = $orderEditService->update(
                 (int) $id,
@@ -918,6 +950,9 @@ class OrderController extends Controller {
     {
         try {
             $orderEditService->assertCanEdit();
+            if ( $denied = OrderEmployeeAssignmentService::denyUnlessAccess( Order::find( $id ) ) ) {
+                return $denied;
+            }
             $history = $orderEditService->history(
                 (int) $id,
                 (int) vendorId(),
@@ -937,6 +972,71 @@ class OrderController extends Controller {
                 'message' => $e->getMessage(),
             ], $status === 404 ? 404 : 403 );
         }
+    }
+
+    public function assignableEmployees()
+    {
+        if ( ! isTenantAdmin() ) {
+            return response()->json( [
+                'status'  => 403,
+                'message' => 'Only the merchant can assign orders.',
+            ], 403 );
+        }
+
+        return response()->json( [
+            'status'    => 200,
+            'employees' => OrderEmployeeAssignmentService::assignableEmployees(),
+        ] );
+    }
+
+    public function assignEmployee( Request $request )
+    {
+        $ids = $request->input( 'ids', $request->input( 'order_ids', [] ) );
+        if ( is_string( $ids ) ) {
+            $ids = preg_split( '/\s*,\s*/', $ids ) ?: [];
+        }
+
+        $validator = Validator::make( [
+            'ids'         => $ids,
+            'employee_id' => $request->input( 'employee_id' ),
+        ], [
+            'ids'         => 'required|array|min:1|max:100',
+            'ids.*'       => 'integer|min:1',
+            'employee_id' => 'nullable|integer|min:1',
+        ] );
+
+        if ( $validator->fails() ) {
+            return response()->json( [
+                'status'  => 422,
+                'message' => 'Validation errors',
+                'errors'  => $validator->messages(),
+            ], 422 );
+        }
+
+        try {
+            $result = OrderEmployeeAssignmentService::assign(
+                (array) $ids,
+                $request->filled( 'employee_id' ) ? (int) $request->input( 'employee_id' ) : null
+            );
+        } catch ( \InvalidArgumentException $e ) {
+            return response()->json( [
+                'status'  => 422,
+                'message' => $e->getMessage(),
+            ], 422 );
+        } catch ( \RuntimeException $e ) {
+            return response()->json( [
+                'status'  => 403,
+                'message' => $e->getMessage(),
+            ], 403 );
+        }
+
+        return response()->json( [
+            'status'  => 200,
+            'message' => $result['employee_id']
+                ? 'Orders assigned to the employee.'
+                : 'Order assignment cleared.',
+            'updated' => $result['updated'],
+        ] );
     }
 
 }

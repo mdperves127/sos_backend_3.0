@@ -47,6 +47,12 @@ class ProductOrderService {
                     'message' => 'You are not authorized to update this order.',
                 ], 403 );
             }
+            if ( ! \App\Services\OrderEmployeeAssignmentService::canAccess( $order ) ) {
+                return response()->json( [
+                    'status'  => 403,
+                    'message' => 'You are not authorized to update this order.',
+                ], 403 );
+            }
         }
 
         $status = $validatedData['status'] ?? request( 'status' );
@@ -177,7 +183,8 @@ class ProductOrderService {
 
             if ( auth()->check() ) {
                 $ownerId = function_exists( 'vendorId' ) ? vendorId() : auth()->id();
-                if ( (int) $order->vendor_id !== (int) $ownerId ) {
+                if ( (int) $order->vendor_id !== (int) $ownerId
+                    || ! \App\Services\OrderEmployeeAssignmentService::canAccess( $order ) ) {
                     $failed++;
                     $results[] = [
                         'id'       => (int) $order->id,
@@ -462,7 +469,8 @@ class ProductOrderService {
     static function sendToCourier( $order, $courierId = null, $courierName = null ) {
         if ( auth()->check() ) {
             $ownerId = function_exists( 'vendorId' ) ? vendorId() : auth()->id();
-            if ( (int) $order->vendor_id !== (int) $ownerId ) {
+            if ( (int) $order->vendor_id !== (int) $ownerId
+                || ! \App\Services\OrderEmployeeAssignmentService::canAccess( $order ) ) {
                 return response()->json( [
                     'status'  => 403,
                     'message' => 'You are not authorized to send this order to courier.',

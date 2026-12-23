@@ -346,6 +346,8 @@ Route::middleware( [
             Route::get( 'edit/{id}', [VendorOrderController::class, 'editOrder'] );
             Route::match( ['PUT', 'PATCH', 'POST'], 'update/{id}', [VendorOrderController::class, 'updateOrder'] );
             Route::get( 'edit-history/{id}', [VendorOrderController::class, 'editHistory'] );
+            Route::get( 'assignable-employees', [VendorOrderController::class, 'assignableEmployees'] );
+            Route::post( 'assign-employee', [VendorOrderController::class, 'assignEmployee'] );
         } );
 
         Route::prefix( 'tenant-product-manual-order' )->group( function () {

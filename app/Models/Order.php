@@ -63,6 +63,11 @@ class Order extends Model {
         return $this->belongsTo( User::class, 'vendor_id', 'id' );
     }
 
+    public function assignedEmployee()
+    {
+        return $this->belongsTo( User::class, 'assigned_employee_id', 'id' );
+    }
+
     static function searchProduct() {
         return self::when( request()->filled( 'search' ), function ( $q ) {
             $search = request( 'search' );
